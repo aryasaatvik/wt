@@ -4,7 +4,7 @@ Git worktree lifecycle tool: create with gitignored-file sync and dependency ins
 
 ## What it does
 
-1. Creates a worktree in `../<repo>-worktrees/<slug>/`, shares `.scratchpad` with the primary checkout, syncs other ignored files selected by `.worktreeinclude`, and installs dependencies via [`ni`](https://github.com/antfu/ni)
+1. Creates a worktree by default in `../<repo>-worktrees/<slug>/`, shares `.scratchpad` with the primary checkout, syncs other ignored files selected by `.worktreeinclude`, and installs dependencies via [`ni`](https://github.com/antfu/ni)
 2. `wt ls` shows every worktree's branch, dirty state, ahead/behind, PR state, size, and age as a table; `--json` for machines, `--all` for every repo under `~/Developer`. Bare `wt` on a TTY opens the same data as an interactive picker
 3. `wt rm` and `wt reap` remove worktrees through a safety pipeline that validates shared Scratchpad and refuses on env drift, never with `--force`
 
@@ -39,6 +39,7 @@ Requires: `git`, `rsync`, [`ni`](https://github.com/antfu/ni), and [`bun`](https
 ```bash
 wt x/my-feature           # create from origin/HEAD (then main/master/dev)
 wt new x/my-feature dev   # create from a specific base branch
+wt new x/my-feature --path "$HOME/.codex/worktrees/my-feature/myrepo"
 wt new x/my-feature --no-install
 wt new x/my-feature --no-post-install
 wt sync --dry-run          # preview primary -> current worktree
@@ -245,6 +246,10 @@ There is deliberately no `.worktreeignore`: repository policy stays in one order
 Selected dangling symlinks are recreated with `symlink` rather than handed to rsync. macOS openrsync `stat()`s the missing target and would otherwise fail the whole create (rsync exit 23).
 
 `wt sync` defaults to primary → current and supports `--from primary|current|<path>`, `--to <branch|path>`, `--dry-run`, `--json`, and `--force`. If file sync fails, `wt` exits nonzero and prints the captured error output. Creation records the source, manifest hash, copied paths, file count, and byte count in the worktree's `wt.json` marker.
+
+### Custom checkout location
+
+Use `wt new <branch> [base] --path <dir>` for a caller-selected location. Relative paths start at the caller’s working directory. Choose a new directory outside this repository’s existing worktrees. WT creates missing parents and resolves parent links before setup. The final directory must not already exist, even as an empty directory or symlink. Sync, Scratchpad sharing, install and post-install run at the selected location.
 
 ### Post-install hook
 

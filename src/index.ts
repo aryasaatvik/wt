@@ -20,6 +20,7 @@ ${bold("Commands:")}
                        Warns when reusing a local branch diverged from an explicit base
                        New branch base defaults to origin/HEAD, main/master/dev
                        Runs wt.toml [create] postInstall after dependencies
+                       --path <dir> creates at a new destination relative to the caller or absolute
                        Extra flags are passed to git worktree add
   wt sync [flags]       Copy selected ignored files between worktrees
                        --from primary|current|<path>  source (default: primary)
@@ -361,12 +362,26 @@ if (rest.length > 1 && !rest[1]!.startsWith("-")) {
   flagStart = 2;
 }
 try {
+  let destination: string | undefined;
+  const extraFlags: string[] = [];
+  for (let i = flagStart; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (arg !== "--path" && !arg.startsWith("--path=")) {
+      extraFlags.push(arg);
+      continue;
+    }
+    if (destination !== undefined) throw new Error("--path may only be specified once");
+    destination = arg === "--path" ? rest[++i] : arg.slice("--path=".length);
+    if (!destination?.trim() || destination.startsWith("-"))
+      throw new Error("--path requires a destination");
+  }
   await cmdNew(branch, base, {
+    destination,
     verbose,
     install,
     postInstall,
     cwd,
-    extraFlags: rest.slice(flagStart),
+    extraFlags,
   });
 } catch (e) {
   exitFrom(e);

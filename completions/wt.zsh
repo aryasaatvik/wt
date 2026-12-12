@@ -17,6 +17,7 @@ _wt() {
 
   _arguments -C \
     '--verbose[Show detailed rsync output]' \
+    '--path[Create at a new checkout path]:destination:_directories' \
     '--no-install[Skip dependency install]' \
     '--no-post-install[Skip the wt.toml post-install command]' \
     '(-h --help)'{-h,--help}'[Show help]' \

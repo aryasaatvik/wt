@@ -1,8 +1,15 @@
 // wt new — create a worktree, sync gitignored config, install dependencies.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  realpathSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import {
   type CheckoutRecord,
   type ClonePlan,
@@ -29,6 +36,7 @@ export interface CreateOptions {
   postInstall?: boolean;
   cwd: string;
   extraFlags: string[];
+  destination?: string;
   installRunner?: (wtDir: string) => Promise<number>;
   postInstallRunner?: (wtDir: string, command: string) => Promise<number>;
 }
@@ -158,6 +166,23 @@ export function readProvenance(wtDir: string): ProvenanceMarker | null {
   }
 }
 
+// Resolve existing parents before computing relative links, even when the caller
+// reaches the destination through a symlink. Never follow a redirect at the leaf.
+function explicitDestination(repoRoot: string, cwd: string, destination: string): string {
+  const target = resolve(cwd, destination);
+  if (lstatSync(target, { throwIfNoEntry: false }))
+    throw new Error(`Destination already exists: ${target}`);
+  let parent = dirname(target);
+  while (!lstatSync(parent, { throwIfNoEntry: false })) parent = dirname(parent);
+  const physical = resolve(realpathSync.native(parent), relative(parent, target));
+  for (const { path } of listWorktrees(repoRoot)) {
+    if (physical === path || physical.startsWith(path + sep)) {
+      throw new Error(`Destination is inside an existing worktree: ${path}`);
+    }
+  }
+  return physical;
+}
+
 export async function cmdNew(
   branch: string,
   base: string | undefined,
@@ -174,8 +199,10 @@ export async function cmdNew(
     err(e instanceof Error ? e.message : String(e));
     throw new ExitError(1);
   }
-  const slug = slugFor(branch);
-  const wtDir = join(dirname(repoRoot), `${basename(repoRoot)}-worktrees`, slug);
+  const wtDir =
+    opts.destination === undefined
+      ? join(dirname(repoRoot), `${basename(repoRoot)}-worktrees`, slugFor(branch))
+      : explicitDestination(repoRoot, opts.cwd, opts.destination);
 
   console.log("");
   mkdirSync(dirname(wtDir), { recursive: true });

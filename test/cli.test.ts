@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import {
+  existsSync,
+  realpathSync,
+  symlinkSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "bun";
 import { makeRepo } from "./harness.ts";
@@ -12,6 +19,63 @@ function runWt(cwd: string, args: string[]) {
 }
 
 describe("wt cli", () => {
+  test("creates and sets up a custom destination through a linked parent", () => {
+    const repo = makeRepo();
+    try {
+      const root = join(repo.root, ".codex", "worktrees");
+      mkdirSync(root, { recursive: true });
+      symlinkSync(root, join(repo.root, "alias"));
+      const lane = join(root, "task with spaces", "repo");
+      writeFileSync(join(repo.dir, ".worktreeinclude"), ".example\n");
+      writeFileSync(join(repo.dir, ".gitignore"), ".example\n");
+      repo.commit("share sync configuration with the checkout");
+      writeFileSync(join(repo.dir, ".example"), "synced");
+      const result = runWt(repo.dir, [
+        "new",
+        "feature/custom",
+        "HEAD",
+        "--path",
+        "../alias/task with spaces/repo",
+        "--no-install",
+      ]);
+      expect(result.exitCode).toBe(0);
+      expect(repo.gitIn(lane, "branch", "--show-current").trim()).toBe("feature/custom");
+      expect(realpathSync(join(lane, ".scratchpad"))).toBe(
+        realpathSync(join(repo.dir, ".scratchpad")),
+      );
+      expect(readFileSync(join(lane, ".example"), "utf8")).toBe("synced");
+      expect(readProvenance(lane)?.phase).toBe("ready");
+      expect(repo.git("worktree", "list", "--porcelain")).toContain(lane);
+    } finally {
+      repo.rm();
+    }
+  });
+
+  test("rejects missing, repeated, nested and occupied destinations before creating a branch", () => {
+    const repo = makeRepo();
+    try {
+      const redirect = join(repo.root, "redirect");
+      symlinkSync(repo.dir, redirect);
+      const empty = join(repo.root, "empty");
+      mkdirSync(empty);
+      for (const args of [
+        ["--path"],
+        ["--path="],
+        ["--path", empty],
+        ["--path", redirect],
+        ["--path", join(redirect, "inside", "lane")],
+        ["--path=../one", "--path=../two"],
+      ]) {
+        const result = runWt(repo.dir, ["new", "bad", "HEAD", ...args]);
+        expect(result.exitCode).not.toBe(0);
+        expect(repo.git("branch", "--list", "bad").trim()).toBe("");
+      }
+      expect(existsSync(join(repo.dir, "inside"))).toBe(false);
+    } finally {
+      repo.rm();
+    }
+  });
+
   test("selects a remote-only branch without a default trunk or fetching", () => {
     const repo = makeRepo();
     try {
