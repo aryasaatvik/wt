@@ -21,13 +21,14 @@ import {
 import {
   type CreateSource,
   listWorktrees,
+  resolveCommit,
   resolveCreateSource,
   resolvePrimaryRepo,
 } from "./git.ts";
 import { applySyncPlan, planSync } from "./sync.ts";
 import { ensureSharedScratchpad } from "./scratchpad.ts";
 import { bold, dim, run, runAsync, spinner } from "./term.ts";
-import { detail, err, ExitError, info, log, warn } from "./ui.ts";
+import { detail, err, ExitError, info, log } from "./ui.ts";
 
 export interface CreateOptions {
   verbose: boolean;
@@ -183,13 +184,53 @@ function explicitDestination(repoRoot: string, cwd: string, destination: string)
   return physical;
 }
 
+async function planSource(
+  repoRoot: string,
+  branch: string,
+  base: string | undefined,
+): Promise<{ source: CreateSource; advance?: { head: string; behind: number } }> {
+  const source = resolveCreateSource(repoRoot, branch, base);
+  if (base === undefined || source.kind === "base") return { source };
+
+  const head = resolveCommit(repoRoot, base);
+  if (!head) throw new Error(`cannot resolve worktree base ${base}`);
+  if (head === source.head) return { source };
+
+  const counts = await runAsync([
+    "git",
+    "-C",
+    repoRoot,
+    "rev-list",
+    "--left-right",
+    "--count",
+    `${head}...${source.head}`,
+  ]);
+  const match = /^(\d+)\s+(\d+)$/.exec(counts.stdout.trim());
+  if (!counts.ok || !match)
+    throw new Error(`cannot compare ${branch} with ${base}: ${counts.stderr.trim()}`);
+  const behind = Number(match[1]);
+  const ahead = Number(match[2]);
+  if (ahead > 0) {
+    const name = source.kind === "local" ? `Local branch ${branch}` : `Cached origin/${branch}`;
+    throw new Error(
+      `${name} has commits outside ${base}.\n` +
+        `To resume, run wt new ${shellQuote(branch)}.\n` +
+        `To start from ${base}, use an unused branch name, e.g. wt new ${shellQuote(branch + "-2")} ${shellQuote(base)}.`,
+    );
+  }
+
+  // Only a local ref can be advanced. Leave the cached origin ref where Git last saw it.
+  if (source.kind === "origin") return { source: { kind: "base", ref: base, head } };
+  return { source, advance: { head, behind } };
+}
+
 export async function cmdNew(
   branch: string,
   base: string | undefined,
   opts: CreateOptions,
 ): Promise<string> {
   const repoRoot = resolvePrimaryRepo(opts.cwd);
-  const source = resolveCreateSource(repoRoot, branch, base);
+  const { source, advance } = await planSource(repoRoot, branch, base);
   let createConfig: CreateConfig;
   let cloneEnabled: boolean;
   try {
@@ -212,62 +253,24 @@ export async function cmdNew(
   let laneCreated = false;
   let checkoutPlan: ClonePlan;
   try {
-    if (existing && base !== undefined) {
-      const baseHead = run([
+    if (advance) {
+      if (listWorktrees(repoRoot).some((wt) => wt.branch === branch))
+        throw new Error(`cannot fast-forward ${branch}: branch is already checked out`);
+      const updated = await runAsync([
         "git",
         "-C",
         repoRoot,
-        "rev-parse",
-        "--verify",
-        `${base}^{commit}`,
-      ]).trim();
-      if (!baseHead) throw new Error(`cannot resolve worktree base ${base}`);
-      const counts = await runAsync([
-        "git",
-        "-C",
-        repoRoot,
-        "rev-list",
-        "--left-right",
-        "--count",
-        `${baseHead}...${source.head}`,
-      ]);
-      const match = /^(\d+)\s+(\d+)$/.exec(counts.stdout.trim());
-      if (!counts.ok || !match)
-        throw new Error(`cannot compare ${branch} with ${base}: ${counts.stderr.trim()}`);
-      const behind = Number(match[1]);
-      const ahead = Number(match[2]);
-      if (behind > 0 && ahead > 0)
-        warn(
-          `Reusing ${branch} unchanged: ${behind} ${behind === 1 ? "commit" : "commits"} behind ${base} with ${ahead} unique ${ahead === 1 ? "commit" : "commits"} (squash-merged? delete the branch to start from ${base})`,
-        );
-      const ancestor = await runAsync([
-        "git",
-        "-C",
-        repoRoot,
-        "merge-base",
-        "--is-ancestor",
+        "update-ref",
+        source.ref,
+        advance.head,
         source.head,
-        baseHead,
       ]);
-      if (ancestor.code !== 0 && ancestor.code !== 1)
-        throw new Error(`cannot compare ${branch} with ${base}: ${ancestor.stderr.trim()}`);
-      if (ancestor.ok && source.head !== baseHead) {
-        if (listWorktrees(repoRoot).some((wt) => wt.branch === branch))
-          throw new Error(`cannot fast-forward ${branch}: branch is already checked out`);
-        const updated = await runAsync([
-          "git",
-          "-C",
-          repoRoot,
-          "update-ref",
-          source.ref,
-          baseHead,
-          source.head,
-        ]);
-        if (!updated.ok) throw new Error(`cannot fast-forward ${branch}: ${updated.stderr.trim()}`);
-        fastForwardedFrom = source.head;
-        source.head = baseHead;
-        info(`Fast-forwarded ${branch} to ${base} (${behind} commits behind, no unique commits)`);
-      }
+      if (!updated.ok) throw new Error(`cannot fast-forward ${branch}: ${updated.stderr.trim()}`);
+      fastForwardedFrom = source.head;
+      source.head = advance.head;
+      info(
+        `Fast-forwarded ${branch} to ${base} (${advance.behind} commits behind, no unique commits)`,
+      );
     }
     const trackingFlag = opts.extraFlags.some(
       (flag) =>
@@ -338,6 +341,10 @@ export async function cmdNew(
     }
     throw error;
   }
+  if (base !== undefined && resolveCommit(wtDir, "HEAD") !== source.head)
+    throw new Error(
+      `Worktree at ${wtDir} differs from the requested commit ${source.head}. Setup stopped. Inspect the checkout before continuing.`,
+    );
   log(`Worktree created at ${dim(wtDir)}`);
 
   const createdAt = new Date().toISOString();

@@ -489,6 +489,27 @@ describe("cmdNew", () => {
     }
   });
 
+  test("stops setup if a post-checkout hook changes the requested commit", async () => {
+    const repo = makeRepo();
+    try {
+      const hooks = join(repo.root, "hooks");
+      mkdirSync(hooks);
+      const hook = join(hooks, "post-checkout");
+      await Bun.write(hook, "#!/bin/sh\ngit commit --allow-empty -m changed\n");
+      chmodSync(hook, 0o755);
+      repo.git("config", "core.hooksPath", hooks);
+      repo.write(".env", "fixture");
+      await expect(cmdNew("topic", "main", { ...OPTS, cwd: repo.dir })).rejects.toThrow(
+        "Setup stopped",
+      );
+      const lane = join(repo.root, "repo-worktrees", "topic");
+      expect(repo.gitIn(lane, "log", "-1", "--format=%s").trim()).toBe("changed");
+      expect(existsSync(join(lane, ".env"))).toBe(false);
+    } finally {
+      repo.rm();
+    }
+  });
+
   test("leaves a stale local branch unchanged without an explicit base", async () => {
     const repo = makeRepo();
     try {
@@ -517,78 +538,82 @@ describe("cmdNew", () => {
     }
   });
 
-  test("prefers a divergent local branch over origin and the supplied base", async () => {
-    const repo = makeRepo();
-    const warning = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      repo.addOrigin();
-      repo.git("branch", "topic");
-      repo.git("push", "origin", "topic");
-      repo.git("checkout", "topic");
-      repo.write("local.txt", "local\n");
-      const localHead = repo.commit("local topic");
-      repo.git("checkout", "main");
-      repo.write("main.txt", "main\n");
-      repo.commit("advance main");
-      const wtDir = await cmdNew("topic", "main", { ...OPTS, cwd: repo.dir });
-      expect(repo.gitIn(wtDir, "rev-parse", "HEAD").trim()).toBe(localHead);
-      expect(warning).toHaveBeenCalledWith(
-        "  ! Reusing topic unchanged: 1 commit behind main with 1 unique commit (squash-merged? delete the branch to start from main)",
-      );
-      expect(readProvenance(wtDir)?.source).toEqual({
-        kind: "local",
-        ref: "refs/heads/topic",
-        head: localHead,
+  for (const kind of ["local", "origin"] as const) {
+    for (const history of ["ahead", "diverged"] as const) {
+      test(`refuses an explicit base when the ${kind} branch is ${history} before setup, but permits resume`, async () => {
+        const repo = makeRepo();
+        try {
+          repo.write("package.json", '{"packageManager":"bun@1.4.0"}\n');
+          repo.commit("setup config");
+          const ref = kind === "local" ? "refs/heads/topic" : "refs/remotes/origin/topic";
+          const topic = repo.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unique").trim();
+          repo.git("update-ref", ref, topic);
+          if (history === "diverged") repo.git("commit", "--allow-empty", "-m", "advance main");
+          if (kind === "local") repo.git("update-ref", "refs/remotes/origin/topic", "HEAD");
+          const refs = repo.git("show-ref");
+          const lanes = repo.git("worktree", "list", "--porcelain");
+          let installed = false;
+          await expect(
+            cmdNew("topic", "main", {
+              ...OPTS,
+              cwd: repo.dir,
+              install: true,
+              installRunner: async () => {
+                installed = true;
+                return 0;
+              },
+            }),
+          ).rejects.toThrow(/commits outside main.*wt new 'topic'.*unused branch/s);
+          expect(installed).toBe(false);
+          expect(repo.git("show-ref")).toBe(refs);
+          expect(repo.git("worktree", "list", "--porcelain")).toBe(lanes);
+          expect(existsSync(join(repo.root, "repo-worktrees"))).toBe(false);
+
+          const wtDir = await cmdNew("topic", undefined, { ...OPTS, cwd: repo.dir });
+          expect(repo.gitIn(wtDir, "rev-parse", "HEAD").trim()).toBe(topic);
+          expect(readProvenance(wtDir)?.source).toEqual({ kind, ref, head: topic });
+        } finally {
+          repo.rm();
+        }
       });
+    }
+  }
+
+  test("rejects a missing explicit base even when a cached branch exists", async () => {
+    const repo = makeRepo();
+    try {
+      repo.git("branch", "local");
+      repo.git("update-ref", "refs/remotes/origin/remote", "HEAD");
+      for (const branch of ["local", "remote", "fresh"]) {
+        await expect(cmdNew(branch, "missing-base", { ...OPTS, cwd: repo.dir })).rejects.toThrow(
+          "missing-base",
+        );
+      }
+      expect(existsSync(join(repo.root, "repo-worktrees"))).toBe(false);
     } finally {
-      warning.mockRestore();
       repo.rm();
     }
   });
 
-  test("reuses an ahead-only local branch without a divergence warning", async () => {
-    const repo = makeRepo();
-    const warning = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      repo.git("checkout", "-b", "topic");
-      repo.write("local.txt", "local\n");
-      const localHead = repo.commit("local topic");
-      repo.git("checkout", "main");
-      const wtDir = await cmdNew("topic", "main", { ...OPTS, cwd: repo.dir });
-      expect(repo.gitIn(wtDir, "rev-parse", "HEAD").trim()).toBe(localHead);
-      expect(warning).not.toHaveBeenCalled();
-    } finally {
-      warning.mockRestore();
-      repo.rm();
-    }
-  });
-
-  test("uses the same-name origin branch before a supplied base and runs setup at its SHA", async () => {
+  test("starts setup at the explicit base without moving a behind origin ref", async () => {
     const repo = makeRepo();
     try {
+      const remoteHead = repo.git("rev-parse", "HEAD").trim();
+      repo.git("update-ref", "refs/remotes/origin/topic", remoteHead);
       repo.write("package.json", '{"packageManager":"bun@1.4.0"}\n');
       repo.write("wt.toml", '[create]\npostInstall = "git rev-parse HEAD > setup-head.txt"\n');
       const baseHead = repo.commit("setup config");
-      repo.addOrigin();
-      repo.write("remote.txt", "remote\n");
-      const remoteHead = repo.commit("remote topic");
-      repo.git("update-ref", "refs/remotes/origin/topic", remoteHead);
-      repo.git("reset", "--hard", baseHead);
       const wtDir = await cmdNew("topic", "main", {
         ...OPTS,
         cwd: repo.dir,
         install: true,
         installRunner: async () => 0,
       });
-      expect(repo.gitIn(wtDir, "rev-parse", "HEAD").trim()).toBe(remoteHead);
-      expect(await Bun.file(join(wtDir, "setup-head.txt")).text()).toBe(`${remoteHead}\n`);
+      expect(repo.gitIn(wtDir, "rev-parse", "HEAD").trim()).toBe(baseHead);
+      expect(await Bun.file(join(wtDir, "setup-head.txt")).text()).toBe(`${baseHead}\n`);
+      expect(repo.git("rev-parse", "refs/remotes/origin/topic").trim()).toBe(remoteHead);
       expect(repo.git("for-each-ref", "--format=%(upstream)", "refs/heads/topic").trim()).toBe("");
-      expect(readProvenance(wtDir)?.source).toEqual({
-        kind: "origin",
-        ref: "refs/remotes/origin/topic",
-        head: remoteHead,
-      });
-      expect(readProvenance(wtDir)?.base).toBe("refs/remotes/origin/topic");
+      expect(readProvenance(wtDir)?.source).toEqual({ kind: "base", ref: "main", head: baseHead });
     } finally {
       repo.rm();
     }
@@ -604,7 +629,7 @@ describe("cmdNew", () => {
         ["no-track", ["--no-track"], ""],
       ] as const) {
         repo.git("update-ref", `refs/remotes/origin/${branch}`, "HEAD");
-        await cmdNew(branch, "missing-base", { ...OPTS, cwd: repo.dir, extraFlags: [...flags] });
+        await cmdNew(branch, "main", { ...OPTS, cwd: repo.dir, extraFlags: [...flags] });
         expect(
           repo.git("for-each-ref", "--format=%(upstream)", `refs/heads/${branch}`).trim(),
         ).toBe(upstream);
@@ -933,7 +958,7 @@ describe("resolvePrimaryRepo", () => {
       expect(resolvePrimaryRepo(checkout)).toBe(checkout);
       expect(resolvePrimaryRepo(join(lane, "nested"))).toBe(checkout);
       superproject.gitIn(checkout, "update-ref", "refs/remotes/origin/feat/embedded", setupHead);
-      const created = await cmdNew("feat/embedded", "missing-base", {
+      const created = await cmdNew("feat/embedded", undefined, {
         ...OPTS,
         cwd: join(lane, "nested"),
         install: true,

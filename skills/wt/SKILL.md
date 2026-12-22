@@ -59,7 +59,11 @@ Use `--path <dir>` after the branch and optional base for a new destination outs
 
 By default, creates a worktree at `../<repo>-worktrees/<slug>/` where slashes in the branch name become dashes (e.g., `x/my-feature` → `x-my-feature`).
 
-An existing local branch wins, followed by a cached same-name `origin/<branch>` ref. With an explicit base, a local branch strictly behind it with no unique commits is safely fast-forwarded before checkout, and a note reports the number of commits. Local branches with unique commits or no explicit base are reused unchanged, with a warning when diverged from an explicit base. A cached same-name origin ref still wins over a supplied base. Only a genuinely new branch uses the supplied base or defaults to `origin/HEAD`, local `main`/`master`/`dev`, then cached origin `main`/`master`/`dev`. No fetch runs. The terminal prints the selected ref/SHA and the private Git directory's `wt.json` records `source: { kind, ref, head }`; read that marker to verify which source setup used. Primary discovery uses the primary's configuration, including `config.worktree`, and refuses missing or foreign checkout identity.
+`wt new topic` resumes the local branch or, if absent, cached `origin/topic`. For a new branch, WT tries `origin/HEAD`, local `main`/`master`/`dev`, then cached origin `main`/`master`/`dev`. Creation never fetches.
+
+`wt new topic main` requires a resolvable `main` and starts at its commit. WT reuses a branch at the same commit. If the branch is behind, WT fast-forwards the local branch or creates it at `main` when only `origin/topic` exists. The cached ref stays unchanged. If the selected branch has commits outside `main`, WT stops before checkout and setup. For new work, retry with an unused name and the same base. Omit the base only to resume existing work.
+
+The terminal prints the selected ref/SHA and the private Git directory's `wt.json` records `source: { kind, ref, head }`; read that marker to verify which source setup used. Primary discovery uses the primary's configuration, including `config.worktree`, and refuses missing or foreign checkout identity.
 
 Steps performed:
 

@@ -190,7 +190,9 @@ xcode = false
 
 Branch slashes are converted to dashes for the directory name.
 
-Creation first checks out an existing local branch, then creates the branch from a cached same-name `origin/<branch>` ref. With an explicit base, a local branch that is strictly behind it with no unique commits is safely fast-forwarded before checkout, with a note showing the number of commits. Local branches with unique commits or no explicit base are reused unchanged, with a warning when diverged from an explicit base; a cached same-name origin ref still wins over a supplied base. Only a genuinely new branch uses the supplied base, or defaults to `origin/HEAD`, local `main`/`master`/`dev`, then cached origin `main`/`master`/`dev`. It fails with a recovery-oriented error when no base exists. Creation never fetches.
+`wt new topic` resumes the local branch or, if absent, cached `origin/topic`. For a new branch, WT tries `origin/HEAD`, local `main`/`master`/`dev`, then cached origin `main`/`master`/`dev`. Creation never fetches.
+
+`wt new topic main` requires a resolvable `main` and starts at its commit. WT reuses a branch at the same commit. If the branch is behind, WT fast-forwards the local branch or creates it at `main` when only `origin/topic` exists. The cached ref stays unchanged. If the selected branch has commits outside `main`, WT stops before checkout and setup. Choose an unused name for new work (`wt new topic-2 main`) or omit the base to resume (`wt new topic`).
 
 Primary-checkout discovery works from nested directories, linked lanes, and initialized submodules, including repositories whose primary `core.worktree` lives in `config.worktree`. A linked lane's own configuration does not choose the primary; a missing or foreign primary checkout blocks creation.
 
