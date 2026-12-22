@@ -495,7 +495,8 @@ describe("cmdNew", () => {
       const hooks = join(repo.root, "hooks");
       mkdirSync(hooks);
       const hook = join(hooks, "post-checkout");
-      await Bun.write(hook, "#!/bin/sh\ngit commit --allow-empty -m changed\n");
+      const changed = repo.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "changed").trim();
+      await Bun.write(hook, `#!/bin/sh\ngit update-ref HEAD ${changed}\n`);
       chmodSync(hook, 0o755);
       repo.git("config", "core.hooksPath", hooks);
       repo.write(".env", "fixture");
@@ -503,7 +504,7 @@ describe("cmdNew", () => {
         "Setup stopped",
       );
       const lane = join(repo.root, "repo-worktrees", "topic");
-      expect(repo.gitIn(lane, "log", "-1", "--format=%s").trim()).toBe("changed");
+      expect(repo.gitIn(lane, "rev-parse", "HEAD").trim()).toBe(changed);
       expect(existsSync(join(lane, ".env"))).toBe(false);
     } finally {
       repo.rm();
