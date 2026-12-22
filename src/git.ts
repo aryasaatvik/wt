@@ -146,13 +146,25 @@ export function branchExists(cwd: string, branch: string): boolean {
   );
 }
 
+export function resolveCommit(cwd: string, ref: string): string {
+  return run([
+    "git",
+    "-C",
+    cwd,
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${ref}^{commit}`,
+  ]).trim();
+}
+
 export interface CreateSource {
   kind: "local" | "origin" | "base";
   ref: string;
   head: string;
 }
 
-/** Select only cached refs; existing branches take precedence over a new branch's base. */
+/** Find the cached candidate. Creation checks it against any explicit base before checkout. */
 export function resolveCreateSource(cwd: string, branch: string, base?: string): CreateSource {
   const local = `refs/heads/${branch}`;
   const remote = `refs/remotes/origin/${branch}`;
@@ -164,7 +176,7 @@ export function resolveCreateSource(cwd: string, branch: string, base?: string):
     throw new Error(
       "cannot determine a default base (set origin/HEAD, create main/master/dev, or pass a base explicitly)",
     );
-  const head = run(["git", "-C", cwd, "rev-parse", "--verify", `${ref}^{commit}`]).trim();
+  const head = resolveCommit(cwd, ref);
   if (!head) throw new Error(`cannot resolve worktree source ${ref}`);
   return { kind, ref, head };
 }

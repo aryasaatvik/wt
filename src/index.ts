@@ -15,9 +15,9 @@ const HELP = `${bold("Usage:")} wt <command> [args]
 ${bold("Commands:")}
   wt                   Interactive picker (TTY only)
   wt [new|create] <branch> [base] [flags]
-                       Prefer local branch, then same-name origin branch
-                       Explicit base fast-forwards local branches with no unique commits
-                       Warns when reusing a local branch diverged from an explicit base
+                       Omit base to resume a local or cached origin branch
+                       Explicit base requires the same commit or a fast-forward
+                       For a conflicting history, choose an unused branch name
                        New branch base defaults to origin/HEAD, main/master/dev
                        Runs wt.toml [create] postInstall after dependencies
                        --path <dir> creates at a new destination relative to the caller or absolute
