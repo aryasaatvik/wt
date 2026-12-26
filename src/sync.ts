@@ -157,8 +157,6 @@ function emptySummary(): Record<SyncStatus, number> {
   return { copy: 0, "skip-identical": 0, conflict: 0, missing: 0, excluded: 0 };
 }
 
-// Git commands below pass --no-literal-pathspecs because an inherited GIT_LITERAL_PATHSPECS makes
-// ls-files match nothing without an error, and removal checks rely on that list to protect env files.
 async function gitIgnored(repo: string, pathspecs: readonly string[] = []): Promise<string[]> {
   const result = await runAsync([
     "git",
@@ -180,6 +178,8 @@ async function gitIgnored(repo: string, pathspecs: readonly string[] = []): Prom
 }
 
 export async function selectedByManifest(repo: string, manifestPath: string): Promise<string[]> {
+  // Under an inherited GIT_LITERAL_PATHSPECS, ls-files matches nothing without an error.
+  // Removal checks rely on this list to protect env files, so set the mode explicitly.
   const result = await runAsync([
     "git",
     "--no-literal-pathspecs",
