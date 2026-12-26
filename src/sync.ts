@@ -32,22 +32,6 @@ export function isEnvFile(rel: string): boolean {
 
 export const SYNC_ALLOW_DIRS = [".vscode", ".idea", ".zed", ".claude"] as const;
 const ALLOW_DIR_SET = new Set<string>(SYNC_ALLOW_DIRS);
-const LEGACY_PATHSPECS = [
-  ".env",
-  ".env.*",
-  ".dev.vars",
-  ".vscode",
-  ".idea",
-  ".zed",
-  ".claude",
-  ":(glob)**/.env",
-  ":(glob)**/.env.*",
-  ":(glob)**/.dev.vars",
-  ":(glob)**/.vscode/**",
-  ":(glob)**/.idea/**",
-  ":(glob)**/.zed/**",
-  ":(glob)**/.claude/**",
-] as const;
 
 export function isAllowed(rel: string): boolean {
   if (isEnvFile(rel)) return true;
@@ -157,7 +141,7 @@ function emptySummary(): Record<SyncStatus, number> {
   return { copy: 0, "skip-identical": 0, conflict: 0, missing: 0, excluded: 0 };
 }
 
-async function gitIgnored(repo: string, pathspecs: readonly string[] = []): Promise<string[]> {
+async function gitIgnored(repo: string, args: string[]): Promise<string[]> {
   const result = await runAsync([
     "git",
     "-C",
@@ -167,13 +151,31 @@ async function gitIgnored(repo: string, pathspecs: readonly string[] = []): Prom
     "--ignored",
     "--exclude-standard",
     "-z",
-    "--",
-    ...pathspecs,
+    ...args,
     ":(top,exclude).scratchpad",
   ]);
   if (!result.ok) throw new Error(`git ls-files failed in ${repo}:\n${result.stderr}`);
   // Git can emit nested repository entries despite the Scratchpad pathspec exclusion.
   return result.stdout.split("\0").filter((path) => path.length > 0 && !isScratchpadPath(path));
+}
+
+/** Keep expansion commands well below the platform argument limits. */
+const EXPAND_BATCH = 500;
+
+/**
+ * Select ignored files for legacy sync. Git walks every ignored directory it is asked to match
+ * inside, even one an exclude pathspec rejects, so list ignored directories collapsed first and
+ * expand only those outside generated output.
+ */
+export async function legacyIgnored(repo: string): Promise<string[]> {
+  const entries = await gitIgnored(repo, ["--directory", "--"]);
+  const directories = entries.filter((path) => path.endsWith("/") && !isGeneratedPath(path));
+  const selected = new Set(entries.filter((path) => !path.endsWith("/")));
+  for (let i = 0; i < directories.length; i += EXPAND_BATCH) {
+    const batch = directories.slice(i, i + EXPAND_BATCH).map((path) => `:(top,literal)${path}`);
+    for (const path of await gitIgnored(repo, ["--", ...batch])) selected.add(path);
+  }
+  return [...selected].filter((path) => isAllowed(path) && !isGeneratedPath(path));
 }
 
 export async function selectedByManifest(repo: string, manifestPath: string): Promise<string[]> {
@@ -435,17 +437,13 @@ export async function planSync(
   const manifestPath = join(source, MANIFEST);
   const hasManifest = existsSync(manifestPath);
   const mode = hasManifest ? "manifest" : config.requireInclude ? "none" : "legacy";
-  const legacyIgnored = mode === "legacy" ? await gitIgnored(source, LEGACY_PATHSPECS) : [];
-  const manifestSelected =
-    mode === "manifest" ? await selectedByManifest(source, manifestPath) : [];
-  const sourceIgnored =
-    mode === "manifest" ? await ignoredByTarget(source, manifestSelected) : new Set(legacyIgnored);
-  const selected =
-    mode === "manifest"
-      ? manifestSelected.filter((path) => sourceIgnored.has(path))
-      : mode === "legacy"
-        ? legacyIgnored.filter((path) => isAllowed(path) && !isGeneratedPath(path))
-        : [];
+  let selected: string[] = [];
+  if (mode === "legacy") selected = await legacyIgnored(source);
+  else if (mode === "manifest") {
+    const candidates = await selectedByManifest(source, manifestPath);
+    const sourceIgnored = await ignoredByTarget(source, candidates);
+    selected = candidates.filter((path) => sourceIgnored.has(path));
+  }
   const targetIgnored = await ignoredByTarget(target, selected);
   const userExcluded = await matchIgnorePatterns(selected, config.exclude);
   const actions: SyncAction[] = [];

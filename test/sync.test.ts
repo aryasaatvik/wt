@@ -30,7 +30,7 @@ import {
   readSyncConfig,
   syncFiles,
 } from "../src/sync.ts";
-import { makeRepo } from "./harness.ts";
+import { makeRepo, traceCall } from "./harness.ts";
 
 test("lists bare-repository lanes and plans a branch-to-current sync without a primary checkout", async () => {
   const repo = makeRepo();
@@ -186,6 +186,45 @@ describe("sync planner", () => {
       for (const path of generated) expect(existsSync(join(target, path))).toBe(false);
       for (const path of source)
         expect(readFileSync(join(target, path), "utf8")).toBe("SOURCE=1\n");
+    } finally {
+      repo.rm();
+    }
+  });
+
+  test("legacy discovery finds config inside ignored directories without entering generated output", async () => {
+    const repo = makeRepo();
+    try {
+      repo.write(".gitignore", "node_modules/\n/private/\n/\\[x\\]/\n.env\n*.log\n!/kept/.env\n");
+      repo.write("private/tracked.txt", "tracked\n");
+      repo.git("add", "-f", "private/tracked.txt");
+      repo.commit("ignores");
+      const selected = [
+        ".env",
+        "[x]/.env.local",
+        "leftover/.env",
+        "private/.claude/settings.json",
+        "private/deep/er/.dev.vars",
+      ];
+      const skipped = [
+        "[x]/notes.txt",
+        "kept/.env",
+        "leftover/node_modules/pkg/.env",
+        "node_modules/pkg/.claude/settings.json",
+        "private/dist/.env",
+        "private/deep/run.log",
+      ];
+      for (const path of [...selected, ...skipped]) repo.write(path, "LOCAL=1\n");
+      for (let i = 0; i < 40; i++) repo.write(`node_modules/pkg-${i}/index.js`, "\n");
+      repo.gitIn(repo.root, "init", join(repo.dir, "private/nested"));
+      repo.write("private/nested/.env", "NESTED=1\n");
+
+      const { result, events } = traceCall(repo, "sync.ts", "legacyIgnored", repo.dir);
+      expect((result as string[]).toSorted()).toEqual(selected);
+      const visited = events
+        .filter((event) => event.key === "directories-visited")
+        .reduce((sum, event) => sum + Number(event.value), 0);
+      expect(visited).toBeGreaterThan(0);
+      expect(visited).toBeLessThan(40);
     } finally {
       repo.rm();
     }

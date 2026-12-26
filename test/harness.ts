@@ -2,7 +2,7 @@
 // exercise wt against real git state. Every fixture is isolated from the
 // user's global git config and cleaned up by the caller via rm().
 
-import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "bun";
@@ -99,4 +99,28 @@ export function makeRepo(): FixtureRepo {
   repo.write("README.md", "fixture\n");
   repo.commit("initial");
   return repo;
+}
+
+/**
+ * Call an exported wt function in a child process and return its result with Git's trace2 events.
+ * Bun.spawn ignores later changes to process.env, so tracing needs a fresh process.
+ */
+export function traceCall(
+  repo: FixtureRepo,
+  module: string,
+  name: string,
+  arg: string,
+): { result: unknown; events: Record<string, unknown>[] } {
+  const trace = join(repo.root, "trace.jsonl");
+  const script = `const m = await import(process.argv[1]); console.log(JSON.stringify((await m[process.argv[2]](process.argv[3])) ?? null));`;
+  const r = spawnSync(
+    [process.execPath, "-e", script, join(import.meta.dir, "../src", module), name, arg],
+    { env: { ...GIT_ENV, GIT_TRACE2_EVENT: trace }, stdout: "pipe", stderr: "pipe" },
+  );
+  if (!r.success) throw new Error(`${name} failed:\n${r.stderr.toString()}`);
+  const events = readFileSync(trace, "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  return { result: JSON.parse(r.stdout.toString()), events };
 }

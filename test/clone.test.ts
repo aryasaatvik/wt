@@ -4,12 +4,13 @@ import { join } from "node:path";
 import {
   type CheckoutRecord,
   checkoutClone,
+  checkoutWithGit,
   cloneCheckoutReason,
   planClone,
 } from "../src/clone.ts";
 import { readProvenance } from "../src/create.ts";
 import { clonefile, targetAttributes } from "./clone-fixture.ts";
-import { makeRepo } from "./harness.ts";
+import { makeRepo, traceCall } from "./harness.ts";
 
 describe("clone checkout eligibility", () => {
   test("keeps the standard Git path on another platform or with extra flags", async () => {
@@ -70,6 +71,58 @@ describe("clone checkout eligibility", () => {
         expect(await cloneCheckoutReason(repo.dir, "HEAD", plan.files)).toBe(reason);
         repo.git("config", "--unset", key!);
       }
+    } finally {
+      repo.rm();
+    }
+  });
+});
+
+describe("Git checkout fallback", () => {
+  test.each([
+    ["uses parallel workers by default", undefined, true],
+    ["keeps the user's checkout.workers", "1", false],
+  ] as const)("%s", (_name, configured, parallel) => {
+    const repo = makeRepo();
+    try {
+      for (let i = 0; i < 4; i++) repo.write(`files/${i}.txt`, `${i}\n`);
+      repo.write("files/run.sh", "#!/bin/sh\n");
+      chmodSync(join(repo.dir, "files/run.sh"), 0o755);
+      symlinkSync("0.txt", join(repo.dir, "files/link"));
+      repo.commit("files");
+      // Git keeps checkouts below this many files serial.
+      repo.git("config", "checkout.thresholdForParallelism", "1");
+      if (configured) repo.git("config", "checkout.workers", configured);
+      const lane = join(repo.root, "lane");
+      repo.git("worktree", "add", "--no-checkout", "-b", "lane", lane);
+
+      const { events } = traceCall(repo, "clone.ts", "checkoutWithGit", lane);
+      const workers = events.filter(
+        ({ event, argv }) => event === "start" && (argv as string[]).includes("checkout--worker"),
+      );
+      expect(workers.length > 0).toBe(parallel);
+      expect(repo.gitIn(lane, "status", "--porcelain")).toBe("");
+      expect(readFileSync(join(lane, "files/3.txt"), "utf8")).toBe("3\n");
+      expect(lstatSync(join(lane, "files/run.sh")).mode & 0o100).toBe(0o100);
+      expect(readlinkSync(join(lane, "files/link"))).toBe("0.txt");
+      expect(repo.git("config", "--local", "--default", "unset", "--get", "checkout.workers")).toBe(
+        `${configured ?? "unset"}\n`,
+      );
+    } finally {
+      repo.rm();
+    }
+  });
+
+  test("refuses to overwrite a file that appeared after registration", async () => {
+    const repo = makeRepo();
+    try {
+      for (let i = 0; i < 4; i++) repo.write(`files/${i}.txt`, `${i}\n`);
+      repo.commit("files");
+      repo.git("config", "checkout.thresholdForParallelism", "1");
+      const lane = join(repo.root, "lane");
+      repo.git("worktree", "add", "--no-checkout", "-b", "lane", lane);
+      await Bun.write(join(lane, "files/2.txt"), "late\n");
+      await expect(checkoutWithGit(lane)).rejects.toThrow("Git checkout failed");
+      expect(readFileSync(join(lane, "files/2.txt"), "utf8")).toBe("late\n");
     } finally {
       repo.rm();
     }

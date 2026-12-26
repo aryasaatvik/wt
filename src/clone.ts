@@ -181,10 +181,14 @@ export async function cloneCheckoutReason(
 export async function checkoutWithGit(lane: string): Promise<void> {
   // On a freshly registered lane, read-tree uses Git's checkout machinery
   // and refuses to overwrite a file that appeared since registration.
+  // Git writes files serially by default. Use one worker per core for this command
+  // unless the user has chosen a count; Git still serializes small checkouts.
+  const workers = await git(lane, ["config", "--get", "checkout.workers"]);
   const result = await git(lane, [
     `--work-tree=${lane}`,
     "-c",
     "submodule.recurse=false",
+    ...(workers.code === 1 ? ["-c", "checkout.workers=0"] : []),
     "read-tree",
     "-m",
     "-u",
