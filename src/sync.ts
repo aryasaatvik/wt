@@ -157,9 +157,12 @@ function emptySummary(): Record<SyncStatus, number> {
   return { copy: 0, "skip-identical": 0, conflict: 0, missing: 0, excluded: 0 };
 }
 
+// Git commands below pass --no-literal-pathspecs because an inherited GIT_LITERAL_PATHSPECS makes
+// ls-files match nothing without an error, and removal checks rely on that list to protect env files.
 async function gitIgnored(repo: string, pathspecs: readonly string[] = []): Promise<string[]> {
   const result = await runAsync([
     "git",
+    "--no-literal-pathspecs",
     "-C",
     repo,
     "ls-files",
@@ -179,6 +182,7 @@ async function gitIgnored(repo: string, pathspecs: readonly string[] = []): Prom
 export async function selectedByManifest(repo: string, manifestPath: string): Promise<string[]> {
   const result = await runAsync([
     "git",
+    "--no-literal-pathspecs",
     "-C",
     repo,
     "ls-files",
@@ -195,11 +199,14 @@ export async function selectedByManifest(repo: string, manifestPath: string): Pr
 
 async function ignoredByTarget(target: string, candidates: string[]): Promise<Set<string>> {
   if (candidates.length === 0) return new Set();
-  const p = Bun.spawn(["git", "-C", target, "check-ignore", "-z", "--stdin"], {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const p = Bun.spawn(
+    ["git", "--no-literal-pathspecs", "-C", target, "check-ignore", "-z", "--stdin"],
+    {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
   p.stdin.write(candidates.join("\0") + "\0");
   await p.stdin.end();
   const [stdout, stderr, code] = await Promise.all([
@@ -226,6 +233,7 @@ export async function matchIgnorePatterns(
     const p = Bun.spawn(
       [
         "git",
+        "--no-literal-pathspecs",
         "-C",
         dir,
         "-c",

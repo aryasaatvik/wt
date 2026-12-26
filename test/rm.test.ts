@@ -814,3 +814,88 @@ describe("cmdRm", () => {
     }
   });
 });
+
+describe("inherited literal pathspecs", () => {
+  /** Run the CLI in a child process so Git inherits the variable, with fixture-only config. */
+  function wt(repo: FixtureRepo, literal: string | undefined, ...args: string[]) {
+    const { GIT_LITERAL_PATHSPECS: _inherited, ...env } = process.env;
+    const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/index.ts"), ...args], {
+      cwd: repo.dir,
+      env: {
+        ...env,
+        HOME: repo.root,
+        XDG_CONFIG_HOME: join(repo.root, "config"),
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_SYSTEM: "/dev/null",
+        ...(literal === undefined ? {} : { GIT_LITERAL_PATHSPECS: literal }),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return { code: r.exitCode, text: `${r.stdout}${r.stderr}` };
+  }
+
+  async function manifestRepo(): Promise<{ repo: FixtureRepo; lane: string }> {
+    const repo = makeRepo();
+    // A user exclusion makes the removal check evaluate its patterns as well.
+    await Bun.write(join(repo.root, "config/wt/config.toml"), '[sync]\nexclude = ["unused/"]\n');
+    repo.write(".gitignore", "dist/\n");
+    repo.write(".worktreeinclude", "dist/**/.env\n");
+    repo.commit("policy");
+    return { repo, lane: repo.addWorktree("lane", { branch: "lane" }) };
+  }
+
+  for (const literal of [undefined, "1"]) {
+    const name = `GIT_LITERAL_PATHSPECS=${literal ?? "unset"}`;
+
+    test(`keeps a lane holding a unique manifest-selected env file (${name})`, async () => {
+      const { repo, lane } = await manifestRepo();
+      try {
+        await Bun.write(join(lane, "dist/app/.env"), "FAKE_ONLY_COPY=1\n");
+        const removed = wt(repo, literal, "rm", "lane");
+        expect(existsSync(join(lane, "dist/app/.env"))).toBe(true);
+        expect(readFileSync(join(lane, "dist/app/.env"), "utf8")).toBe("FAKE_ONLY_COPY=1\n");
+        expect(removed.code).not.toBe(0);
+        expect(removed.text).toContain("[env-drift]");
+      } finally {
+        repo.rm();
+      }
+    });
+
+    test(`removes a lane whose manifest-selected env matches the primary (${name})`, async () => {
+      const { repo, lane } = await manifestRepo();
+      try {
+        repo.write("dist/app/.env", "FAKE_SHARED=1\n");
+        await Bun.write(join(lane, "dist/app/.env"), "FAKE_SHARED=1\n");
+        const removed = wt(repo, literal, "rm", "lane");
+        expect(removed.text).not.toContain("failed");
+        expect(removed.code).toBe(0);
+        expect(existsSync(lane)).toBe(false);
+        expect(readFileSync(join(repo.dir, "dist/app/.env"), "utf8")).toBe("FAKE_SHARED=1\n");
+      } finally {
+        repo.rm();
+      }
+    });
+
+    for (const manifest of [true, false]) {
+      test(`syncs nested env files ${manifest ? "with" : "without"} a manifest (${name})`, () => {
+        const repo = makeRepo();
+        try {
+          repo.write(".gitignore", ".env\n");
+          if (manifest) repo.write(".worktreeinclude", ".env\n");
+          repo.commit("policy");
+          const lane = repo.addWorktree("lane", { branch: "lane" });
+          repo.write(".env", "FAKE=1\n");
+          repo.write("apps/api/.env", "FAKE=2\n");
+          const synced = wt(repo, literal, "sync", "--from", "primary", "--to", "lane");
+          expect(synced.text).not.toContain("failed");
+          expect(synced.code).toBe(0);
+          expect(readFileSync(join(lane, ".env"), "utf8")).toBe("FAKE=1\n");
+          expect(readFileSync(join(lane, "apps/api/.env"), "utf8")).toBe("FAKE=2\n");
+        } finally {
+          repo.rm();
+        }
+      });
+    }
+  }
+});
