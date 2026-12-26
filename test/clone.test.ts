@@ -102,9 +102,15 @@ describe("Git checkout fallback", () => {
       repo.git("worktree", "add", "--no-checkout", "-b", "lane", lane);
 
       const { events } = traceCall(repo, "clone.ts", "checkoutWithGit", lane);
-      const workers = events.filter(
-        ({ event, argv }) => event === "start" && (argv as string[]).includes("checkout--worker"),
+      const started = events.flatMap(({ event, argv }) =>
+        event === "start" ? [argv as string[]] : [],
       );
+      // On four CPUs or fewer, an uncapped checkout starts the same number of workers.
+      const checkout = started.find((argv) => argv.includes("read-tree"))!;
+      expect(checkout.filter((arg) => arg.startsWith("checkout.workers="))).toEqual(
+        configured ? [] : [`checkout.workers=${expected}`],
+      );
+      const workers = started.filter((argv) => argv.includes("checkout--worker"));
       // Git writes in its own process, without starting a worker, when the count is one.
       expect(workers).toHaveLength(expected === 1 ? 0 : expected);
       expect(repo.gitIn(lane, "status", "--porcelain")).toBe("");
