@@ -818,7 +818,9 @@ describe("cmdRm", () => {
 describe("inherited literal pathspecs", () => {
   /** Run the CLI in a child process so Git inherits the variable, with fixture-only config. */
   function wt(repo: FixtureRepo, literal: string | undefined, ...args: string[]) {
-    const { GIT_LITERAL_PATHSPECS: _inherited, ...env } = process.env;
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !/^GIT_.*_PATHSPECS$/.test(key)),
+    );
     const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/index.ts"), ...args], {
       cwd: repo.dir,
       env: {
@@ -838,7 +840,10 @@ describe("inherited literal pathspecs", () => {
   async function manifestRepo(): Promise<{ repo: FixtureRepo; lane: string }> {
     const repo = makeRepo();
     // A user exclusion makes the removal check evaluate its patterns as well.
-    await Bun.write(join(repo.root, "config/wt/config.toml"), '[sync]\nexclude = ["unused/"]\n');
+    await Bun.write(
+      join(repo.root, "config/wt/config.toml"),
+      '[sync]\nexclude = ["unused/"]\n[remove]\nxcode = false\n',
+    );
     repo.write(".gitignore", "dist/\n");
     repo.write(".worktreeinclude", "dist/**/.env\n");
     repo.commit("policy");
