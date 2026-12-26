@@ -26,6 +26,7 @@ import {
   isAllowed,
   isExcluded,
   isEnvFile,
+  legacyIgnored,
   planSync,
   readSyncConfig,
   syncFiles,
@@ -225,6 +226,56 @@ describe("sync planner", () => {
         .reduce((sum, event) => sum + Number(event.value), 0);
       expect(visited).toBeGreaterThan(0);
       expect(visited).toBeLessThan(40);
+    } finally {
+      repo.rm();
+    }
+  });
+
+  test("legacy sync skips nested repositories, including env-named ones", async () => {
+    const repo = makeRepo();
+    try {
+      repo.write(".gitignore", "/vendor/\n.env\n.claude/\n");
+      repo.commit("ignores");
+      const target = repo.addWorktree("lane", { branch: "lane" });
+      repo.write(".env", "SOURCE=1\n");
+      for (const nested of ["vendor/tool/.env", ".claude/repo"]) {
+        repo.gitIn(repo.root, "init", join(repo.dir, nested));
+        repo.write(`${nested}/file`, "nested\n");
+      }
+      const plan = await planSync(repo.dir, target, {
+        config: { requireInclude: false, exclude: [] },
+      });
+      expect(await applySyncPlan(plan)).toEqual([".env"]);
+    } finally {
+      repo.rm();
+    }
+  });
+
+  test("legacy discovery expands more directories than fit in one Git call", async () => {
+    const repo = makeRepo();
+    try {
+      repo.write(".gitignore", "/lots/*/\n");
+      repo.write("lots/tracked.txt", "tracked\n");
+      repo.commit("ignores");
+      const paths = Array.from({ length: 501 }, (_, i) => `lots/${i}/.env`);
+      for (const path of paths) repo.write(path, "LOCAL=1\n");
+      expect((await legacyIgnored(repo.dir)).toSorted()).toEqual(paths.toSorted());
+    } finally {
+      repo.rm();
+    }
+  });
+
+  test("legacy discovery ignores an inherited literal pathspec setting", () => {
+    const repo = makeRepo();
+    try {
+      repo.write(".gitignore", ".env\n/private/\n");
+      repo.commit("ignores");
+      repo.write(".env", "LOCAL=1\n");
+      repo.write("private/.env", "LOCAL=1\n");
+      const { result } = traceCall(repo, "sync.ts", "legacyIgnored", repo.dir, {
+        GIT_LITERAL_PATHSPECS: "1",
+      });
+      expect((result as string[]).toSorted()).toEqual([".env", "private/.env"]);
     } finally {
       repo.rm();
     }

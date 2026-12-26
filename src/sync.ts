@@ -144,6 +144,7 @@ function emptySummary(): Record<SyncStatus, number> {
 async function gitIgnored(repo: string, args: string[]): Promise<string[]> {
   const result = await runAsync([
     "git",
+    "--no-literal-pathspecs",
     "-C",
     repo,
     "ls-files",
@@ -165,7 +166,8 @@ const EXPAND_BATCH = 500;
 /**
  * Select ignored files for legacy sync. Git walks every ignored directory it is asked to match
  * inside, even one an exclude pathspec rejects, so list ignored directories collapsed first and
- * expand only those outside generated output.
+ * expand only those outside generated output. Directory entries that remain are nested
+ * repositories, which sync cannot copy.
  */
 export async function legacyIgnored(repo: string): Promise<string[]> {
   const entries = await gitIgnored(repo, ["--directory", "--"]);
@@ -175,7 +177,9 @@ export async function legacyIgnored(repo: string): Promise<string[]> {
     const batch = directories.slice(i, i + EXPAND_BATCH).map((path) => `:(top,literal)${path}`);
     for (const path of await gitIgnored(repo, ["--", ...batch])) selected.add(path);
   }
-  return [...selected].filter((path) => isAllowed(path) && !isGeneratedPath(path));
+  return [...selected].filter(
+    (path) => !path.endsWith("/") && isAllowed(path) && !isGeneratedPath(path),
+  );
 }
 
 export async function selectedByManifest(repo: string, manifestPath: string): Promise<string[]> {

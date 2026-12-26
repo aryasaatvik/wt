@@ -110,12 +110,13 @@ export function traceCall(
   module: string,
   name: string,
   arg: string,
+  env: Record<string, string> = {},
 ): { result: unknown; events: Record<string, unknown>[] } {
   const trace = join(repo.root, "trace.jsonl");
   const script = `const m = await import(process.argv[1]); console.log(JSON.stringify((await m[process.argv[2]](process.argv[3])) ?? null));`;
   const r = spawnSync(
     [process.execPath, "-e", script, join(import.meta.dir, "../src", module), name, arg],
-    { env: { ...GIT_ENV, GIT_TRACE2_EVENT: trace }, stdout: "pipe", stderr: "pipe" },
+    { env: { ...GIT_ENV, ...env, GIT_TRACE2_EVENT: trace }, stdout: "pipe", stderr: "pipe" },
   );
   if (!r.success) throw new Error(`${name} failed:\n${r.stderr.toString()}`);
   const events = readFileSync(trace, "utf8")
