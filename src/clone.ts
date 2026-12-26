@@ -1,6 +1,6 @@
 import { dlopen, read } from "bun:ffi";
 import { accessSync, closeSync, constants as fsConstants, fstatSync, realpathSync } from "node:fs";
-import { constants } from "node:os";
+import { availableParallelism, constants } from "node:os";
 import { basename, dirname } from "node:path";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
@@ -178,17 +178,24 @@ export async function cloneCheckoutReason(
   }
 }
 
+/** Bound the load from several lanes being created at once. */
+const MAX_CHECKOUT_WORKERS = 4;
+
+export function checkoutWorkers(cpus = availableParallelism()): number {
+  return Math.min(MAX_CHECKOUT_WORKERS, cpus);
+}
+
 export async function checkoutWithGit(lane: string): Promise<void> {
   // On a freshly registered lane, read-tree uses Git's checkout machinery
   // and refuses to overwrite a file that appeared since registration.
-  // Git writes files serially by default. Use one worker per core for this command
-  // unless the user has chosen a count; Git still serializes small checkouts.
-  const workers = await git(lane, ["config", "--get", "checkout.workers"]);
+  // Git writes files serially by default. Use a few workers for this command unless
+  // the user has chosen a count; Git still serializes small checkouts.
+  const configured = await git(lane, ["config", "--get", "checkout.workers"]);
   const result = await git(lane, [
     `--work-tree=${lane}`,
     "-c",
     "submodule.recurse=false",
-    ...(workers.code === 1 ? ["-c", "checkout.workers=0"] : []),
+    ...(configured.code === 1 ? ["-c", `checkout.workers=${checkoutWorkers()}`] : []),
     "read-tree",
     "-m",
     "-u",

@@ -5,6 +5,7 @@ import {
   type CheckoutRecord,
   checkoutClone,
   checkoutWithGit,
+  checkoutWorkers,
   cloneCheckoutReason,
   planClone,
 } from "../src/clone.ts";
@@ -78,13 +79,18 @@ describe("clone checkout eligibility", () => {
 });
 
 describe("Git checkout fallback", () => {
+  test("caps workers at four and respects a lower CPU count", () => {
+    expect([1, 2, 3, 4, 5, 16].map((cpus) => checkoutWorkers(cpus))).toEqual([1, 2, 3, 4, 4, 4]);
+  });
+
   test.each([
-    ["uses parallel workers by default", undefined, true],
-    ["keeps the user's checkout.workers", "1", false],
-  ] as const)("%s", (_name, configured, parallel) => {
+    ["uses at most four workers by default", undefined, checkoutWorkers()],
+    ["keeps a lower checkout.workers setting", "1", 1],
+    ["keeps a higher checkout.workers setting", "6", 6],
+  ] as const)("%s", (_name, configured, expected) => {
     const repo = makeRepo();
     try {
-      for (let i = 0; i < 4; i++) repo.write(`files/${i}.txt`, `${i}\n`);
+      for (let i = 0; i < 8; i++) repo.write(`files/${i}.txt`, `${i}\n`);
       repo.write("files/run.sh", "#!/bin/sh\n");
       chmodSync(join(repo.dir, "files/run.sh"), 0o755);
       symlinkSync("0.txt", join(repo.dir, "files/link"));
@@ -99,9 +105,10 @@ describe("Git checkout fallback", () => {
       const workers = events.filter(
         ({ event, argv }) => event === "start" && (argv as string[]).includes("checkout--worker"),
       );
-      expect(workers.length > 0).toBe(parallel);
+      // Git writes in its own process, without starting a worker, when the count is one.
+      expect(workers).toHaveLength(expected === 1 ? 0 : expected);
       expect(repo.gitIn(lane, "status", "--porcelain")).toBe("");
-      expect(readFileSync(join(lane, "files/3.txt"), "utf8")).toBe("3\n");
+      expect(readFileSync(join(lane, "files/7.txt"), "utf8")).toBe("7\n");
       expect(lstatSync(join(lane, "files/run.sh")).mode & 0o100).toBe(0o100);
       expect(readlinkSync(join(lane, "files/link"))).toBe("0.txt");
       expect(repo.git("config", "--local", "--default", "unset", "--get", "checkout.workers")).toBe(
