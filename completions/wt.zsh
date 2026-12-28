@@ -12,6 +12,7 @@ _wt() {
     'ls:List all worktrees'
     'list:List all worktrees'
     'du:Show owned disk usage'
+    'artifacts:Preview leftover Claude Code session scratchpads'
     'reap:Report reapable worktrees (dry run by default)'
   )
 
@@ -68,6 +69,12 @@ _wt() {
             '--json[Print machine-readable breakdown]' \
             '--fresh[Remeasure instead of using cache]' \
             '*:worktree:_wt_worktree_targets'
+          return
+          ;;
+        artifacts)
+          _arguments \
+            '--json[Print machine-readable preview]' \
+            '1:worktree path:_directories'
           return
           ;;
         reap)

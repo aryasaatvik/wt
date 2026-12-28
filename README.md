@@ -61,6 +61,7 @@ wt ls --fresh             # remeasure sizes, ignoring the 24h cache
 wt ls --no-size           # skip size measurement entirely
 wt du                     # checkout/private/shared disk breakdown
 wt du feat/x --json       # one lane, machine-readable
+wt artifacts "$PWD"       # preview leftover Claude Code session scratchpads
 wt reap                   # dry-run report of safely-removable worktrees
 wt reap --apply           # remove them (branches are kept)
 wt reap --all --older-than 14
@@ -178,6 +179,29 @@ Removal never follows a symlink: a symlinked container, workspace, or build fold
 [remove]
 xcode = false
 ```
+
+### Leftover session scratchpads
+
+Claude Code gives each session a scratchpad outside the checkout, in `/tmp/claude-<uid>/<encoded worktree path>/<session UUID>/scratchpad`. Builds and installs left there stay after the worktree is removed. `wt artifacts` lists them for one absolute path, which may be a worktree that no longer exists:
+
+```bash
+wt artifacts "$HOME/Developer/myrepo-worktrees/x-my-feature"
+wt artifacts "$HOME/Developer/myrepo-worktrees/x-my-feature" --json
+```
+
+The command only reads, and `wt ls`, `wt rm` and `wt reap` don't use it. It opens the one directory whose name matches the path and never follows symlinks inside the temp directory.
+
+**A match doesn't prove that the worktree owns the files, that no session is using them, or that they're safe to delete.** Claude Code replaces every character other than an ASCII letter or digit with `-`, so `/work/app-one` and `/work/app/one` share a directory. JSON output says this with `"match": "encoded-path"` and `"ownership": "unverified"`.
+
+| Output                                  | Meaning                                                                                                                       |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `apparentKb` (APPARENT)                 | Allocated size, including blocks shared with APFS clones                                                                      |
+| `privateKb` (PRIVATE)                   | Bytes exclusive to each file on APFS, a low estimate of what deletion would free. `null` on other filesystems                 |
+| `null` size (`unknown`) with a `reason` | The size couldn't be measured, for example because some contents are unreadable, or the directory disappeared during the scan |
+| `skipped`                               | Matching entries left uninspected because they are symlinks, belong to another user or can't be read                          |
+| `status`                                | `scanned`, `missing` (no matching directory) or `unreadable` (with a `reason`)                                                |
+
+The preview exits with status 0 in each of these cases. It misses sessions started in a subdirectory of the worktree, under a custom `CLAUDE_CODE_PROJECT_DIR_NAME`, or with a different temp directory. Set `CLAUDE_CODE_TMPDIR` to the value the sessions used if they had one. The layout belongs to Claude Code and can change between versions.
 
 ### Worktree layout
 

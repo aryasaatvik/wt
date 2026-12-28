@@ -30,6 +30,7 @@ Worktree task?
 ├─ Convert local Scratchpad → wt scratchpad x/my-feature --json  (regenerate or resolve, then --apply)
 ├─ Fleet-wide inventory   → wt ls --all --json
 ├─ Explain disk ownership → wt du --json
+├─ Leftover session builds → wt artifacts <absolute-worktree-path> --json  (read-only)
 └─ Clean up landed lanes  → wt reap   (dry run; --apply to remove)
 ```
 
@@ -162,6 +163,15 @@ wt du feat/x --json
 `wt ls` is always inline and safe for agents. The interactive picker (j/k move, x remove via the safety pipeline, o editor, enter print path, v verdicts, r rescan, q quit) is reserved for **bare `wt`** on a TTY — an agent must never invoke it, since it takes over the terminal and waits for keys. Bare `wt` without a TTY prints help.
 
 PR state comes from `gh` and degrades to `?`/`"unknown"` when gh is missing or offline. SIZE is lane-owned space (checkout plus private Git metadata), not the primary's whole `.git` directory. `wt du` shows checkout/private/owned/shared fields. Sizes come from a versioned 24h per-worktree cache (`~` prefix = cached; `sizeCached` in `--json`), so `--all` is fast after the first sweep.
+
+### Session scratchpads
+
+```bash
+wt artifacts /path/to/repo-worktrees/x-my-feature         # works after the worktree is gone
+wt artifacts /path/to/repo-worktrees/x-my-feature --json
+```
+
+Lists Claude Code session scratchpads whose temp directory name matches the path, with size estimates or an explicit unknown. Read-only, and separate from `wt rm` and `wt reap`. Different paths can share a name, so a match never proves ownership, inactivity or safe deletion. Check those yourself and get approval before deleting anything. Sessions started in a subdirectory of the worktree aren't listed.
 
 ### Reap
 

@@ -68,6 +68,20 @@ async function duKb(path: string): Promise<number> {
   return value;
 }
 
+/** Measure one directory without following symlinks. Null when it no longer exists. */
+export async function measureDirectory(
+  path: string,
+): Promise<{ apparentKb: number; privateKb: number | null } | null> {
+  const usage = await measureApfsUsage(path, []);
+  const size = usage
+    ? {
+        apparentKb: Math.ceil(usage.allocatedBytes / 1024),
+        privateKb: Math.ceil(usage.privateBytes / 1024),
+      }
+    : { apparentKb: await duKb(path), privateKb: null };
+  return existsSync(path) ? size : null;
+}
+
 async function sumKb(paths: string[]): Promise<number> {
   const values = await Promise.all(minimalRoots(paths).map(duKb));
   return values.reduce((sum, value) => sum + value, 0);

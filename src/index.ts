@@ -50,6 +50,10 @@ ${bold("Commands:")}
   wt du [target] [flags]
                        Owned disk: checkout + lane-private Git metadata
                        --json  machine-readable breakdown · --fresh  remeasure
+  wt artifacts <absolute-worktree-path> [--json]
+                       Preview Claude Code session scratchpads left in the temp
+                       directory, including for removed worktrees. Read-only;
+                       a match doesn't prove ownership or that it's safe to delete
   wt reap [flags]       Report reapable worktrees (dry run by default)
                        Auto-removable: REACHABLE, REACHABLE_BRANCH, EMPTY,
                        CONTENT_LANDED; open/unknown PR state always vetoes
@@ -310,6 +314,37 @@ if (command === "du") {
   try {
     const { cmdDu } = await import("./du.ts");
     const out = await cmdDu({ cwd, target, json, fresh });
+    spin?.stop();
+    console.log(out);
+  } catch (e) {
+    spin?.stop();
+    exitFrom(e);
+  }
+  process.exit(0);
+}
+
+if (command === "artifacts") {
+  let target: string | undefined;
+  let json = false;
+  for (const arg of args.slice(1)) {
+    if (arg === "--json") json = true;
+    else if (arg === "-h" || arg === "--help") {
+      console.log(HELP);
+      process.exit(0);
+    } else if (!arg.startsWith("-") && !target) target = arg;
+    else {
+      err(`unknown argument for wt artifacts: ${arg}`);
+      process.exit(1);
+    }
+  }
+  if (!target) {
+    err("wt artifacts expects an absolute worktree path");
+    process.exit(1);
+  }
+  const spin = json ? null : spinner("Measuring session scratchpads");
+  try {
+    const { cmdArtifacts } = await import("./artifacts.ts");
+    const out = await cmdArtifacts({ target, json });
     spin?.stop();
     console.log(out);
   } catch (e) {
