@@ -25,6 +25,14 @@ import {
   type ScratchPlan,
   type ScratchProbes,
 } from "./scratch.ts";
+import {
+  bloodLines,
+  planBloodRemoval,
+  previewBloodCaches,
+  recheckBloodPlan,
+  removeBloodCaches,
+  type BloodEnv,
+} from "./blood.ts";
 import { bold, dim, pool, run, runAsync } from "./term.ts";
 import { detail, err, ExitError, info, log, warn } from "./ui.ts";
 import {
@@ -48,6 +56,8 @@ export interface RmOptions {
   dryRun?: boolean;
   /** false keeps Xcode build outputs; omitted reads `[remove] xcode` from config */
   xcode?: XcodeSetting;
+  /** where Blood keeps its caches and how to check they are idle; defaults to the real machine */
+  blood?: BloodEnv;
   /** also remove the worktree's verified managed scratch; refuses when it cannot be verified */
   cleanScratch?: boolean;
   /** how to check that scratch is idle; defaults to the real machine */
@@ -663,7 +673,15 @@ export async function removeWorktree(
 }
 
 export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
-  const wt = resolveTarget(target, opts.cwd);
+  const found = resolveTarget(target, opts.cwd);
+  // Slow, so it comes before every check: those then describe the worktree as
+  // it is when Git removes it.
+  const bloodPlan = found && !opts.dryRun ? await planBloodRemoval(found.path, opts.blood) : null;
+  const wt = bloodPlan ? resolveTarget(target, opts.cwd) : found;
+  if (wt && wt.path !== found?.path) {
+    err(`${bold(target)} moved to another worktree while it was being checked — not removing`);
+    throw new ExitError(1);
+  }
   if (!wt) {
     err(`No worktree found for ${bold(target)}`);
     console.error("    Existing worktrees:");
@@ -738,6 +756,11 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
     } else if (opts.cleanScratch) log(dim("No managed scratch for this worktree"));
     const kept = opts.cleanScratch ? null : keptScratch(wt.path);
     if (kept) warn(`Would keep managed scratch ${kept} (remove it with --clean-scratch)`);
+    const { removed, kept: keptCaches } = await previewBloodCaches(targetPath, opts.blood);
+    const [caches, ...cacheRows] = bloodLines({ removed, kept: [] }, "Would remove", "");
+    if (caches) info(caches);
+    for (const row of cacheRows) console.log(`    ${row}`);
+    for (const line of bloodLines({ removed: [], kept: keptCaches }, "", "Would keep")) warn(line);
     if (xcode === false) {
       log(dim("Keeping Xcode build outputs (--keep-xcode or remove.xcode = false)"));
       return;
@@ -769,6 +792,7 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
   // After a cleanup this is a job allocated in the meantime.
   const kept = keptScratch(wt.path);
   info(`Removing worktree ${bold(target)}`);
+  const bloodCaches = bloodPlan && recheckBloodPlan(bloodPlan, opts.blood);
   const removed = await removeWorktree(wt.path, repoRoot, submodules.paths);
   if (!removed.ok) {
     err("Failed to remove worktree");
@@ -778,6 +802,14 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
   log(`Removed ${dim(wt.path)}`);
   if (kept) warn(`Kept managed scratch ${kept}`);
   if (removed.retained) log(`Retained submodule Git data at ${dim(removed.retained)}`);
+
+  if (bloodCaches) {
+    const blood = await removeBloodCaches(bloodCaches, repoRoot, opts.blood);
+    const [caches, ...cacheRows] = bloodLines({ ...blood, kept: [] }, "Removed", "");
+    if (caches) log(caches);
+    for (const row of cacheRows) detail(dim(row));
+    for (const line of bloodLines({ ...blood, removed: [] }, "", "Kept")) warn(line);
+  }
 
   if (xcode !== false) {
     // The worktree is already gone: a kept output is reported, never a failure.

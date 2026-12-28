@@ -7,6 +7,16 @@
 // deletes branches.
 
 import { basename, dirname, join } from "node:path";
+import {
+  bloodLines,
+  planBloodRemoval,
+  previewBloodCaches,
+  probeBloodActivity,
+  recheckBloodPlan,
+  removeBloodCaches,
+  type BloodEnv,
+  type BloodResult,
+} from "./blood.ts";
 import { discoverPrimaries, humanSize } from "./ls.ts";
 import { resolvePrimaryRepo } from "./git.ts";
 import { inspectSubmodules, removeWorktree, xcodeLines } from "./rm.ts";
@@ -33,6 +43,7 @@ import {
   totalKb,
   worktreeRoots,
   type XcodeEnv,
+  type XcodeOutput,
   type XcodePlan,
   type XcodeRemoval,
   type XcodeSetting,
@@ -52,6 +63,8 @@ export interface ReapEntry {
   xcode?: XcodePlan;
   /** what removal did with them, after --apply */
   xcodeRemoval?: XcodeRemoval;
+  /** the lane's Blood compiler caches: a preview, then what removal did with them */
+  blood?: BloodResult;
   /** managed scratch this removal leaves behind; reap never deletes it */
   scratch?: string | null;
 }
@@ -65,12 +78,15 @@ export interface ReapOptions {
   keepXcode?: boolean;
   /** false keeps Xcode build outputs; omitted reads `[remove] xcode` from config */
   xcode?: XcodeSetting;
+  /** where Blood keeps its caches and how to check they are idle; defaults to the real machine */
+  blood?: BloodEnv;
 }
 
 async function planRepo(
   repoRoot: string,
   opts: ReapOptions,
   xcode: XcodeSetting,
+  blood: BloodEnv,
 ): Promise<ReapEntry[]> {
   const records = await scanWorktrees(repoRoot, opts.scan);
   const cutoffMs = opts.olderThanDays ? Date.now() - opts.olderThanDays * 86400_000 : null;
@@ -157,12 +173,18 @@ async function planRepo(
         reasons: [verdictText],
         safety,
         scratch: keptScratch(record.path),
+        blood: await previewBloodCaches(record.path, blood),
         ...(xcode === false
           ? {}
           : { xcode: await planXcodeOutputs(record.path, xcode, { checkActivity: true }) }),
       };
     },
   );
+}
+
+/** One activity probe serves the whole preview; removal probes afresh. */
+function planBloodEnv({ blood = {} }: ReapOptions): BloodEnv {
+  return { ...blood, activity: memoizeActivity(blood.activity ?? probeBloodActivity) };
 }
 
 /** One open-file probe serves the whole preview; removal probes afresh. */
@@ -181,14 +203,15 @@ export async function planReap(opts: ReapOptions): Promise<ReapEntry[]> {
       err("not inside a git repository (use wt reap --all to sweep ~/Developer)");
       throw new ExitError(1);
     }
-    return planRepo(repoRoot, opts, planXcodeSetting(opts));
+    return planRepo(repoRoot, opts, planXcodeSetting(opts), planBloodEnv(opts));
   }
   const devRoot = opts.devRoot ?? join(process.env.HOME ?? "~", "Developer");
   const primaries = discoverPrimaries(devRoot);
   const xcode = planXcodeSetting(opts);
+  const blood = planBloodEnv(opts);
   const perRepo = await pool(primaries, 4, async (primary) => {
     try {
-      return await planRepo(primary, opts, xcode);
+      return await planRepo(primary, opts, xcode, blood);
     } catch {
       return [];
     }
@@ -205,6 +228,8 @@ export interface ApplyOptions {
   env?: Record<string, string | undefined>;
   /** where and how to remove planned Xcode outputs; defaults to the real machine */
   xcode?: XcodeEnv;
+  /** where Blood keeps its caches and how to check they are idle; defaults to the real machine */
+  blood?: BloodEnv;
 }
 
 export async function applyReap(
@@ -218,6 +243,9 @@ export async function applyReap(
   for (const entry of entries) {
     if (entry.disposition !== "remove") continue;
     const { record, repoRoot } = entry;
+    // Slow, so it comes before every check: those then describe the lane as it
+    // is when Git removes it.
+    const bloodPlan = await planBloodRemoval(record.path, opts.blood);
     // TOCTOU guard: the lane must still be at the sha the plan classified
     const headNow = await runAsync(["git", "-C", record.path, "rev-parse", "HEAD"]);
     if (!headNow.ok || headNow.stdout.trim() !== record.head) {
@@ -289,11 +317,13 @@ export async function applyReap(
     // Recorded paths may use either spelling; the realpath is gone after removal.
     const roots = worktreeRoots(record.path);
     entry.scratch = keptScratch(record.path);
+    const blood = recheckBloodPlan(bloodPlan, opts.blood);
     const rm = await removeWorktree(record.path, repoRoot, submodules.paths);
     if (!rm.ok) {
       skipped.push({ entry, reason: rm.reason });
       continue;
     }
+    entry.blood = await removeBloodCaches(blood, repoRoot, opts.blood);
     if (entry.xcode) entry.xcodeRemoval = await removeXcodeOutputs(entry.xcode, roots, opts.xcode);
     entry.safety = safety;
     removed.push(entry);
@@ -360,6 +390,12 @@ export function renderReapReport(
               kept: "would keep",
             });
         const notes = [...(xcode ?? [])];
+        if (e.blood)
+          notes.push(
+            ...(applied
+              ? bloodLines(e.blood, "removed", "kept")
+              : bloodLines(e.blood, "would remove", "would keep")),
+          );
         if (e.scratch)
           notes.push(`${applied ? "kept" : "would keep"} managed scratch ${e.scratch}`);
         for (const line of notes) lines.push(`  ${" ".repeat(labelWidth)}  ${dim(line)}`);
@@ -369,25 +405,28 @@ export function renderReapReport(
   }
   const removable = entries.filter((e) => e.disposition === "remove");
   const laneKb = removable.reduce((s, e) => s + (e.record.sizeKb ?? 0), 0);
-  const xcodeKb = removable.reduce((s, e) => s + totalKb(e.xcode?.outputs ?? []), 0);
+  const extras = (entries: ReapEntry[], xcode: (e: ReapEntry) => XcodeOutput[] | undefined) =>
+    [
+      { kb: totalKb(entries.flatMap((e) => xcode(e) ?? [])), label: "Xcode build outputs" },
+      { kb: totalKb(entries.flatMap((e) => e.blood?.removed ?? [])), label: "Blood caches" },
+    ]
+      .filter(({ kb }) => kb > 0)
+      .map(({ kb, label }) => ` + ${humanSize(kb)} ${label}`)
+      .join("");
   const skips = entries.filter((e) => e.disposition === "skip").length;
   if (applied) {
     const freedKb = applied.removed.reduce((s, e) => s + (e.record.sizeKb ?? 0), 0);
-    const xcodeFreedKb = applied.removed.reduce(
-      (s, e) => s + totalKb(e.xcodeRemoval?.removed ?? []),
-      0,
-    );
-    const xcodeNote = xcodeFreedKb > 0 ? ` + ${humanSize(xcodeFreedKb)} Xcode build outputs` : "";
+    const note = extras(applied.removed, (e) => e.xcodeRemoval?.removed);
     lines.push(
-      `${bold(String(applied.removed.length))} removed (${humanSize(freedKb)}${xcodeNote} freed), ${applied.skipped.length} skipped at apply time, ${skips} skipped at plan time`,
+      `${bold(String(applied.removed.length))} removed (${humanSize(freedKb)}${note} freed), ${applied.skipped.length} skipped at apply time, ${skips} skipped at plan time`,
     );
     for (const s of applied.skipped) {
       lines.push(`  ${red("skipped")} ${s.entry.record.slug}: ${s.reason}`);
     }
   } else {
-    const xcodeNote = xcodeKb > 0 ? ` + ${humanSize(xcodeKb)} Xcode build outputs` : "";
+    const note = extras(removable, (e) => e.xcode?.outputs);
     lines.push(
-      `${bold(String(removable.length))} reapable (${humanSize(laneKb)}${xcodeNote}), ${skips} skipped, ${entries.filter((e) => e.disposition === "keep").length} kept — run with --apply to remove`,
+      `${bold(String(removable.length))} reapable (${humanSize(laneKb)}${note}), ${skips} skipped, ${entries.filter((e) => e.disposition === "keep").length} kept — run with --apply to remove`,
     );
   }
   if (

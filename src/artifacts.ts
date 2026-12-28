@@ -9,6 +9,7 @@
 import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { planBloodCaches } from "./blood.ts";
 import { measureDirectory } from "./disk.ts";
 import { humanSize } from "./ls.ts";
 import { canonicalPath, checkDirectory, errorCode } from "./private-dir.ts";
@@ -41,6 +42,20 @@ interface ClaudeReport {
   skipped: { path: string; reason: string }[];
 }
 
+interface BloodReport {
+  /** Null when this environment names no Blood cache directory. */
+  searched: string | null;
+  /** Why the caches could not be read. */
+  unreadable?: string;
+  /** Compiler output recorded for this path or a workspace in it. */
+  caches: ({
+    workspace: string;
+    ownership: "verified" | "unverified";
+    /** Why `wt rm` would keep it. */
+    ownershipReason?: string;
+  } & MeasuredDirectory)[];
+}
+
 interface ArtifactsReport {
   /** The requested path with symlinks resolved as far as it still exists. */
   worktree: string;
@@ -48,6 +63,7 @@ interface ArtifactsReport {
     scratch: (Omit<ManagedScratch, "jobs"> & { jobs: MeasuredDirectory[] })[];
   };
   claude: ClaudeReport;
+  blood: BloodReport;
 }
 
 /** Claude Code's directory name for a working directory. */
@@ -124,6 +140,24 @@ async function findClaudeScratchpads(worktree: string): Promise<ClaudeReport> {
   return report;
 }
 
+async function findBloodCaches(worktree: string): Promise<BloodReport> {
+  const { searched, unreadable, owned, kept } = planBloodCaches(worktree);
+  const caches = [
+    ...owned.map(({ workspace, path }) => ({ workspace, path, ownership: "verified" as const })),
+    ...kept.map(({ workspace, path, reason }) => ({
+      workspace,
+      path,
+      ownership: "unverified" as const,
+      ownershipReason: reason,
+    })),
+  ].sort((a, b) => a.workspace.localeCompare(b.workspace));
+  return {
+    searched,
+    ...(unreadable && { unreadable }),
+    caches: await pool(caches, 4, async (cache) => ({ ...cache, ...(await measure(cache.path)) })),
+  };
+}
+
 export async function findArtifacts(target: string): Promise<ArtifactsReport> {
   if (!isAbsolute(target)) throw new Error("wt artifacts expects an absolute worktree path");
   const worktree = canonicalPath(resolve(target));
@@ -135,6 +169,7 @@ export async function findArtifacts(target: string): Promise<ArtifactsReport> {
     worktree,
     managed: { ...managed, scratch },
     claude: await findClaudeScratchpads(worktree),
+    blood: await findBloodCaches(worktree),
   };
 }
 
@@ -146,7 +181,7 @@ export function measuredLine({ path, apparentKb, privateKb, reason }: MeasuredDi
 
 const SIZE_HEADER = "  APPARENT\tPRIVATE\tPATH";
 
-function renderArtifacts({ worktree, managed, claude }: ArtifactsReport): string {
+function renderArtifacts({ worktree, managed, claude, blood }: ArtifactsReport): string {
   const lines = [`Temporary files for ${worktree}`, "", `Managed scratch in ${managed.searched}`];
   if (managed.status === "unreadable")
     lines.push(`  Could not inspect it: ${managed.reason}. Leftover files are unknown.`);
@@ -170,6 +205,18 @@ function renderArtifacts({ worktree, managed, claude }: ArtifactsReport): string
       "  Matched by encoded path only. Different paths can share this directory, so a match",
       "  doesn't show who owns the files, whether they're in use, or that they're safe to delete.",
     );
+
+  // Most repositories don't use Blood, so say nothing when there is nothing.
+  if (blood.unreadable)
+    lines.push("", `Could not inspect Blood compiler caches: ${blood.unreadable}`);
+  if (blood.caches.length > 0) {
+    lines.push("", `Blood compiler caches in ${blood.searched}`, SIZE_HEADER);
+    for (const { ownershipReason, ...cache } of blood.caches)
+      lines.push(
+        measuredLine(cache),
+        `    ${cache.workspace}: ${cache.ownership}${ownershipReason ? ` (${ownershipReason})` : ""}`,
+      );
+  }
   return lines.join("\n");
 }
 

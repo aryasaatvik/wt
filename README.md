@@ -182,6 +182,23 @@ Removal never follows a symlink: a symlinked container, workspace, or build fold
 xcode = false
 ```
 
+### Blood compiler caches
+
+Blood 0.0.23 keeps one compiler cache per workspace directory in `v1/ws/<key>` under its cache directory, and nothing deletes it when the workspace goes away. After `wt rm` or `wt reap --apply` removes a lane, wt also removes the compiler output (`v1/ws/<key>/f36`) recorded for the lane and for workspaces nested in it, such as `tools/lint` or a generated `target/ios-engine/workspace`. There is nothing to configure, and repositories without Blood see no output.
+
+Only the living worktree can prove which caches are its own, so wt matches them just before the removal. A cache qualifies only when all of these hold:
+
+- its `origin` is a supported record of a canonical path inside the lane, and the directory there has the recorded inode and birth time. As in Blood, the recorded device number doesn't count, because macOS can renumber volumes on every boot
+- no other cache records the same workspace
+- `f36` is the only format in it, with no entry wt doesn't recognize. The cache, its record and its lock are real, private to you and on one volume
+- no Blood process runs in the lane or names it, and no process has a file in the cache open, including a program started by `blood run`. This is checked before the removal, while a build's working directory is still visible, and again after it. The checks that protect your work run after the first one, so they see the lane as it is when Git removes it
+
+After Git removes the lane, wt takes the locks Blood itself uses without waiting: the cache's own lock, the ones inside `f36`, and a shared hold on the prune lock, so removals don't block each other but no prune runs meanwhile. While holding them, it confirms that Git no longer lists the worktree, that the workspace is still gone, and that neither the cache nor its locks were replaced or deleted. Anything else is kept and reported with a reason, and never fails the removal.
+
+Deletion covers everything in `f36`, including the lock files inside it. The `origin`, the lock files outside `f36` (`v1/locks/<key>.lock` and `.prune.lock`), other checkouts' caches, packages, shared objects and SDK files always stay. Other cache formats are kept: Blood 0.0.22 stores its output inside the checkout, and newer releases use a different lock protocol. A cache whose lane is already gone can't be verified, so wt never deletes it later. The picker reports caches and keeps them.
+
+wt looks only where Blood would in the same environment: `BLOOD_CACHE_DIR`, then `$XDG_CACHE_HOME/blood`, then `~/.cache/blood`. When Blood can't use that directory, it warns and falls back to a private temporary one. wt doesn't search the fallback, so caches there stay and aren't reported. `wt rm --dry-run`, the `wt reap` preview and `wt artifacts` show what would go or stay, without taking locks or writing anything. The checks need `lsof` to list every process; where it can't, as is common on Linux without root, the caches stay.
+
 ### Scratch directories
 
 `wt scratch` gives a job in a linked worktree a private directory for disposable work such as source copies, dependency installs and validation builds. It prints one path. Run it once per independent job and reuse the printed path. Keep notes and evidence in `.scratchpad`.
@@ -208,7 +225,7 @@ Directories live at `/tmp/wt-<uid>/<id>/<job>`. Every job in a worktree shares i
 
 ### Temporary file preview
 
-`wt artifacts` lists temporary files for one absolute path, which may be a worktree that no longer exists. It only reads, and exits with status 0 even when it finds nothing or can't read a directory. JSON output has two sections:
+`wt artifacts` lists temporary files for one absolute path, which may be a worktree that no longer exists. It only reads, and exits with status 0 even when it finds nothing or can't read a directory. JSON output has three sections:
 
 | Field                          | Meaning                                                                                                                       |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -218,7 +235,9 @@ Directories live at `/tmp/wt-<uid>/<id>/<job>`. Every job in a worktree shares i
 | `managed.unidentified`         | Number of scratch directories with no usable owner record. They could belong to any worktree                                  |
 | `claude.candidates`            | Claude Code session scratchpads whose directory name matches the path. `ownership` is always `unverified`                     |
 | `claude.skipped`               | Matching entries left uninspected because they are symlinks, belong to another user or can't be read                          |
-| `status` in each section       | `scanned`, `missing` or `unreadable` (with a `reason`)                                                                        |
+| `blood.searched`               | Where Blood caches are looked for, or `null`. `blood.unreadable` says why they could not be read                              |
+| `blood.caches[]`               | Blood compiler caches recorded for this path or a workspace in it. `unverified` ones have an `ownershipReason`                |
+| `status`                       | For `managed` and `claude`: `scanned`, `missing` or `unreadable` (with a `reason`)                                            |
 | `apparentKb`                   | Allocated size, including blocks shared with APFS clones. `null` with a `reason` when unknown                                 |
 | `privateKb`                    | Bytes exclusive to each file on APFS, a low estimate of what deletion would free. `null` when unknown or on other filesystems |
 
