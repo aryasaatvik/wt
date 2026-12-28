@@ -31,6 +31,7 @@ import {
 import { removeLane } from "../src/picker.ts";
 import { applyReap, planReap, renderReapReport } from "../src/reap.ts";
 import { cmdRm, removeWorktree } from "../src/rm.ts";
+import { allocateScratch } from "../src/scratch.ts";
 import { listOpenFiles } from "../src/xcode.ts";
 import { addCache, originRecord } from "./blood-fixture.ts";
 import { makeRepo, type FixtureRepo } from "./harness.ts";
@@ -577,11 +578,71 @@ describe("Changes during the activity check", () => {
   test("wt rm notices a new commit", async () => {
     addCache(root, lane);
     const before = snapshot(root);
-    const expectHead = repo.gitIn(lane, "rev-parse", "HEAD").trim();
-    const text = await output(() => rm({ blood: probing(commit), expectHead }).catch(() => {}));
-    expect(text).toContain("moved since it was inspected");
+    const text = await output(async () =>
+      expect(rm({ blood: probing(commit), deleteBranch: true })).rejects.toThrow(),
+    );
+    expect(text).toContain("changed while it was being checked");
     expect(existsSync(lane)).toBe(true);
+    expect(repo.git("log", "-1", "--format=%s", "lane").trim()).toBe("late work");
     expect(snapshot(root)).toEqual(before);
+  });
+
+  // The directory is still called lane, so the name keeps finding the worktree.
+  for (const [name, args] of [
+    ["another branch at the same commit", ["checkout", "-b", "other"]],
+    ["no branch at the same commit", ["checkout", "--detach"]],
+  ] as const)
+    test(`wt rm notices a switch to ${name}`, async () => {
+      addCache(root, lane);
+      const before = snapshot(root);
+      const branches = () => repo.git("branch", "--format=%(refname) %(objectname)");
+      const head = repo.gitIn(lane, "rev-parse", "HEAD");
+      let switched = "";
+      const change = () => {
+        repo.gitIn(lane, ...args);
+        switched = branches();
+      };
+      const text = await output(async () =>
+        expect(rm({ blood: probing(change), deleteBranch: true })).rejects.toThrow(),
+      );
+      expect(text).toContain("changed while it was being checked");
+      expect(repo.gitIn(lane, "rev-parse", "HEAD")).toBe(head);
+      expect(switched).toContain("refs/heads/lane ");
+      expect(branches()).toBe(switched);
+      expect(snapshot(root)).toEqual(before);
+    });
+
+  test("wt rm -D keeps a branch that moved after the checks, and still cleans up", async () => {
+    const { payload } = addCache(root, lane);
+    allocateScratch(lane);
+    // Scratch is probed after the checks, right before the removal.
+    const openFiles = async () => (commit(), []);
+    const text = await output(async () =>
+      expect(
+        rm({
+          deleteBranch: true,
+          cleanScratch: true,
+          scratchProbes: { openFiles, mounts: async () => idle.mounts },
+        }),
+      ).rejects.toThrow(),
+    );
+    expect(text).toContain("since it was checked");
+    expect(repo.git("log", "-1", "--format=%s", "lane").trim()).toBe("late work");
+    expect(existsSync(lane)).toBe(false);
+    expect(existsSync(payload)).toBe(false);
+  });
+
+  test("wt rm -D leaves a branch created during the cache cleanup alone", async () => {
+    const { payload } = addCache(root, lane);
+    const activity = async () => {
+      if (!existsSync(lane)) repo.git("branch", "lane");
+      return idle;
+    };
+    // Git would refuse the name if the old branch were still there.
+    const text = await output(() => rm({ blood: { ...env, activity }, deleteBranch: true }));
+    expect(text).toContain("Deleted branch");
+    expect(existsSync(payload)).toBe(false);
+    expect(repo.git("branch", "--list", "lane").trim()).toBe("lane");
   });
 
   test("wt rm notices a branch that moved to another worktree", async () => {
@@ -592,7 +653,7 @@ describe("Changes during the activity check", () => {
       renameSync(lane, `${lane}-old`);
     };
     const text = await output(() => rm({ blood: probing(swap) }).catch(() => {}));
-    expect(text).toContain("moved to another worktree");
+    expect(text).toContain("changed while it was being checked");
     expect(existsSync(join(repo.root, "elsewhere"))).toBe(true);
   });
 
@@ -673,11 +734,13 @@ describe("Blood in use before the removal", () => {
 
 describe("Blood cache identity", () => {
   test("reads the inode and birth time the system reports", () => {
-    const args = process.platform === "darwin" ? ["-f", "%i %FB", lane] : ["-c", "%i %.9W", lane];
-    const [inode, birth] = Bun.spawnSync(["stat", ...args])
+    // GNU stat has the fraction only in its readable form, "<date> <time>.<fraction> <zone>".
+    const args = process.platform === "darwin" ? ["-f", "%i %FB", lane] : ["-c", "%i %W %w", lane];
+    const [inode, seconds, , time] = Bun.spawnSync(["stat", ...args])
       .stdout.toString()
       .trim()
       .split(" ");
+    const birth = time ? `${seconds}.${time.split(".")[1]}` : seconds;
     const record = originRecord(lane) as {
       file_id: { low: number };
       birth: { sec: number; nsec: number };

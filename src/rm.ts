@@ -678,8 +678,16 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
   // it is when Git removes it.
   const bloodPlan = found && !opts.dryRun ? await planBloodRemoval(found.path, opts.blood) : null;
   const wt = bloodPlan ? resolveTarget(target, opts.cwd) : found;
-  if (wt && wt.path !== found?.path) {
-    err(`${bold(target)} moved to another worktree while it was being checked — not removing`);
+  // The target was chosen before the slow part, so a commit or a branch switch
+  // since then is work nobody has agreed to remove.
+  if (
+    found &&
+    wt &&
+    (wt.path !== found.path || wt.head !== found.head || wt.branch !== found.branch)
+  ) {
+    err(`${bold(target)} changed while it was being checked — not removing`);
+    for (const { path, head, branch } of [found, wt])
+      detail(`${path} at ${head.slice(0, 7)} on ${branch ?? "no branch"}`);
     throw new ExitError(1);
   }
   if (!wt) {
@@ -803,6 +811,14 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
   if (kept) warn(`Kept managed scratch ${kept}`);
   if (removed.retained) log(`Retained submodule Git data at ${dim(removed.retained)}`);
 
+  // Right away, before the slow cleanup. A failure is raised only after it,
+  // because nothing can verify the caches later.
+  let branchKept: string | null = null;
+  if (opts.deleteBranch && wt.branch) {
+    branchKept = await deleteBranchAt(repoRoot, wt.branch, wt.head);
+    if (branchKept === null) log(`Deleted branch ${bold(wt.branch)}`);
+  }
+
   if (bloodCaches) {
     const blood = await removeBloodCaches(bloodCaches, repoRoot, opts.blood);
     const [caches, ...cacheRows] = bloodLines({ ...blood, kept: [] }, "Removed", "");
@@ -821,13 +837,24 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
     for (const skip of result.skipped) warn(`Kept Xcode output ${skip.path}: ${skip.reason}`);
   }
 
-  if (opts.deleteBranch && wt.branch) {
-    const deleted = await runAsync(["git", "-C", repoRoot, "branch", "-D", wt.branch]);
-    if (!deleted.ok) {
-      err(`Failed to delete branch ${bold(wt.branch)}`);
-      detail(deleted.stderr);
-      throw new ExitError(1);
-    }
-    log(`Deleted branch ${bold(wt.branch)}`);
+  if (branchKept !== null) {
+    err(`Failed to delete branch ${bold(wt.branch ?? target)}`);
+    detail(branchKept);
+    throw new ExitError(1);
   }
+}
+
+/** Delete a branch that is still at the commit that was checked, or say why not. */
+async function deleteBranchAt(
+  repoRoot: string,
+  branch: string,
+  head: string,
+): Promise<string | null> {
+  const ref = `refs/heads/${branch}`;
+  const current = await runAsync(["git", "-C", repoRoot, "rev-parse", "--verify", ref]);
+  if (!current.ok) return current.stderr;
+  if (current.stdout.trim() !== head)
+    return `it moved from ${head.slice(0, 7)} to ${current.stdout.slice(0, 7)} since it was checked`;
+  const deleted = await runAsync(["git", "-C", repoRoot, "branch", "-D", branch]);
+  return deleted.ok ? null : deleted.stderr;
 }
