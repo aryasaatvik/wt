@@ -36,6 +36,8 @@ ${bold("Commands:")}
                        -D, --delete-branch  Also delete the branch
                        --dry-run     run the checks, list what would go
                        --keep-xcode  keep the lane's Xcode build outputs
+                       --clean-scratch  also remove the lane's own wt scratch;
+                                     refuses if it's in use or can't be verified
                        Refuses dirty worktrees; wt never uses --force
                        On macOS also removes the lane's Xcode build outputs
                        (XcodeBuildMCP workspaces, Xcode DerivedData)
@@ -50,10 +52,13 @@ ${bold("Commands:")}
   wt du [target] [flags]
                        Owned disk: checkout + lane-private Git metadata
                        --json  machine-readable breakdown · --fresh  remeasure
+  wt scratch <absolute-worktree-path>
+                       Print a new private temp directory for one job's disposable
+                       builds and installs. Reuse the printed path for that job
   wt artifacts <absolute-worktree-path> [--json]
-                       Preview Claude Code session scratchpads left in the temp
-                       directory, including for removed worktrees. Read-only;
-                       a match doesn't prove ownership or that it's safe to delete
+                       Preview the worktree's managed scratch and any matching
+                       Claude Code session scratchpads, even after the worktree is
+                       gone. Read-only; unverified matches may not be yours to delete
   wt reap [flags]       Report reapable worktrees (dry run by default)
                        Auto-removable: REACHABLE, REACHABLE_BRANCH, EMPTY,
                        CONTENT_LANDED; open/unknown PR state always vetoes
@@ -323,6 +328,25 @@ if (command === "du") {
   process.exit(0);
 }
 
+if (command === "scratch") {
+  const target = args[1];
+  if (target === "-h" || target === "--help") {
+    console.log(HELP);
+    process.exit(0);
+  }
+  if (args.length !== 2 || !target || target.startsWith("-")) {
+    err("wt scratch expects one absolute worktree path");
+    process.exit(1);
+  }
+  try {
+    const { allocateScratch } = await import("./scratch.ts");
+    console.log(allocateScratch(target));
+  } catch (e) {
+    exitFrom(e);
+  }
+  process.exit(0);
+}
+
 if (command === "artifacts") {
   let target: string | undefined;
   let json = false;
@@ -341,7 +365,7 @@ if (command === "artifacts") {
     err("wt artifacts expects an absolute worktree path");
     process.exit(1);
   }
-  const spin = json ? null : spinner("Measuring session scratchpads");
+  const spin = json ? null : spinner("Measuring temporary files");
   try {
     const { cmdArtifacts } = await import("./artifacts.ts");
     const out = await cmdArtifacts({ target, json });
@@ -364,10 +388,12 @@ if (command === "rm" || command === "remove") {
   let deleteBranch = false;
   let dryRun = false;
   let keepXcode = false;
+  let cleanScratch = false;
   for (const a of rest.slice(1)) {
     if (a === "-D" || a === "--delete-branch") deleteBranch = true;
     else if (a === "--dry-run") dryRun = true;
     else if (a === "--keep-xcode") keepXcode = true;
+    else if (a === "--clean-scratch") cleanScratch = true;
     else {
       console.error(
         `unknown flag for wt rm: ${a} (wt never passes flags through to git worktree remove)`,
@@ -376,7 +402,13 @@ if (command === "rm" || command === "remove") {
     }
   }
   try {
-    await cmdRm(target, { deleteBranch, cwd, dryRun, xcode: keepXcode ? false : undefined });
+    await cmdRm(target, {
+      deleteBranch,
+      cwd,
+      dryRun,
+      cleanScratch,
+      xcode: keepXcode ? false : undefined,
+    });
   } catch (e) {
     exitFrom(e);
   }

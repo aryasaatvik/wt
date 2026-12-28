@@ -265,23 +265,27 @@ async function sizeKb(path: string): Promise<number | null> {
   return result.ok && Number.isFinite(value) ? value : null;
 }
 
-/** Machine-wide open files (lsof) and build processes (ps). */
-export async function probeActivity(): Promise<Activity> {
-  const [lsof, ps] = await Promise.all([
-    runAsync(["lsof", "-n", "-P", "-w", "-F", "pn"]),
-    runAsync(["ps", "-axww", "-o", "pid=,args="]),
-  ]);
-  let openFiles: OpenFile[] | null = null;
+/** Machine-wide open files and working directories; null when lsof cannot list them all. */
+export async function listOpenFiles(): Promise<OpenFile[] | null> {
+  const lsof = await runAsync(["lsof", "-n", "-P", "-w", "-F", "pn"]);
   // A nonzero lsof exit means the listing may be partial: processes it could
   // not read are missing, so a partial read cannot prove an output idle.
-  if (lsof.ok && lsof.stdout.trim()) {
-    openFiles = [];
-    let pid = 0;
-    for (const line of lsof.stdout.split("\n")) {
-      if (line.startsWith("p")) pid = Number(line.slice(1));
-      else if (line.startsWith("n/")) openFiles.push({ pid, path: line.slice(1) });
-    }
+  if (!lsof.ok || !lsof.stdout.trim()) return null;
+  const openFiles: OpenFile[] = [];
+  let pid = 0;
+  for (const line of lsof.stdout.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("n/")) openFiles.push({ pid, path: line.slice(1) });
   }
+  return openFiles;
+}
+
+/** Machine-wide open files (lsof) and build processes (ps). */
+export async function probeActivity(): Promise<Activity> {
+  const [openFiles, ps] = await Promise.all([
+    listOpenFiles(),
+    runAsync(["ps", "-axww", "-o", "pid=,args="]),
+  ]);
   const processes = ps.ok
     ? ps.stdout
         .split("\n")

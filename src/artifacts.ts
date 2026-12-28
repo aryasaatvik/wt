@@ -1,22 +1,24 @@
-// Preview Claude Code session scratchpads recorded under a worktree's path.
+// Preview temp directories tied to a worktree path. Read-only.
 //
-// Claude Code keeps them outside the checkout, so they outlive it:
+// Managed scratch comes from `wt scratch` and can be verified while its worktree
+// exists. Claude Code also gives each session a scratchpad of its own:
 //   <tmp>/claude-<uid>/<encoded worktree path>/<session UUID>/scratchpad
-// The encoding is lossy: `/a/b-c`, `/a/b_c` and `/a/b/c` share one directory. A
-// match is therefore a candidate, never evidence of ownership or safe deletion.
+// That encoding is lossy: `/a/b-c`, `/a/b_c` and `/a/b/c` share one directory. A
+// match there is a candidate, never evidence of ownership or safe deletion.
 
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { measureDirectory } from "./disk.ts";
 import { humanSize } from "./ls.ts";
+import { canonicalPath, checkDirectory, errorCode } from "./private-dir.ts";
+import { findManagedScratch, type ManagedReport, type ManagedScratch } from "./scratch.ts";
 import { pool } from "./term.ts";
 
 const MAX_ENCODED_LENGTH = 200;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-interface ScratchpadCandidate {
-  sessionId: string;
+export interface MeasuredDirectory {
   path: string;
   /** Allocated size, including blocks shared with APFS clones. Null when unknown. */
   apparentKb: number | null;
@@ -26,19 +28,26 @@ interface ScratchpadCandidate {
   reason?: string;
 }
 
-interface ArtifactsReport {
-  /** The requested path with symlinks resolved as far as it still exists. */
-  worktree: string;
-  /** The only directory searched. */
+interface ClaudeReport {
+  /** The only Claude Code directory searched. */
   searched: string;
   status: "scanned" | "missing" | "unreadable";
   /** Why the directory was unreadable. */
   reason?: string;
   match: "encoded-path";
   ownership: "unverified";
-  candidates: ScratchpadCandidate[];
+  candidates: ({ sessionId: string } & MeasuredDirectory)[];
   /** Matching entries left uninspected, such as symlinks. */
   skipped: { path: string; reason: string }[];
+}
+
+interface ArtifactsReport {
+  /** The requested path with symlinks resolved as far as it still exists. */
+  worktree: string;
+  managed: Omit<ManagedReport, "scratch"> & {
+    scratch: (Omit<ManagedScratch, "jobs"> & { jobs: MeasuredDirectory[] })[];
+  };
+  claude: ClaudeReport;
 }
 
 /** Claude Code's directory name for a working directory. */
@@ -50,62 +59,28 @@ export function encodeProjectPath(path: string): string {
   return `${encoded.slice(0, MAX_ENCODED_LENGTH)}-${Math.abs(hash).toString(36)}`;
 }
 
-/** Resolve symlinks in the part of the path that still exists; keep the retired rest. */
-function canonicalRetired(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    const parent = dirname(path);
-    return parent === path ? path : join(canonicalRetired(parent), basename(path));
-  }
-}
-
-function sessionRoot(): string {
+function claudeRoot(): string {
   // Claude Code uses /tmp on macOS, not the per-user TMPDIR.
   const base =
     process.env.CLAUDE_CODE_TMPDIR || (process.platform === "darwin" ? "/tmp" : tmpdir());
-  return join(canonicalRetired(resolve(base)), `claude-${process.getuid?.() ?? 0}`);
+  return join(canonicalPath(resolve(base)), `claude-${process.getuid?.() ?? 0}`);
 }
 
-function errorCode(error: unknown): string {
-  return error instanceof Error && "code" in error ? String(error.code) : String(error);
-}
-
-type DirectoryCheck = { kind: "directory" | "missing" } | { kind: "blocked"; reason: string };
-
-/** Accept only a real directory owned by the caller: the temp root is world-writable. */
-function checkDirectory(path: string): DirectoryCheck {
-  try {
-    const stat = lstatSync(path);
-    if (stat.isSymbolicLink()) return { kind: "blocked", reason: "symlink not followed" };
-    if (!stat.isDirectory()) return { kind: "blocked", reason: "not a directory" };
-    if (process.getuid && stat.uid !== process.getuid())
-      return { kind: "blocked", reason: "owned by another user" };
-    return { kind: "directory" };
-  } catch (error) {
-    const code = errorCode(error);
-    return code === "ENOENT" ? { kind: "missing" } : { kind: "blocked", reason: code };
-  }
-}
-
-async function measureCandidate(sessionId: string, path: string): Promise<ScratchpadCandidate> {
-  const unknown = { sessionId, path, apparentKb: null, privateKb: null };
+export async function measure(path: string): Promise<MeasuredDirectory> {
+  const unknown = { path, apparentKb: null, privateKb: null };
   try {
     const size = await measureDirectory(path);
-    return size ? { sessionId, path, ...size } : { ...unknown, reason: "removed during the scan" };
+    return size ? { path, ...size } : { ...unknown, reason: "removed during the scan" };
   } catch {
     return { ...unknown, reason: "size could not be measured" };
   }
 }
 
-export async function findArtifacts(target: string): Promise<ArtifactsReport> {
-  if (!isAbsolute(target)) throw new Error("wt artifacts expects an absolute worktree path");
-  const canonical = canonicalRetired(resolve(target));
-  const worktree = process.platform === "darwin" ? canonical.normalize("NFC") : canonical;
-  const root = sessionRoot();
-  const searched = join(root, encodeProjectPath(worktree));
-  const report: ArtifactsReport = {
-    worktree,
+async function findClaudeScratchpads(worktree: string): Promise<ClaudeReport> {
+  const root = claudeRoot();
+  const name = process.platform === "darwin" ? worktree.normalize("NFC") : worktree;
+  const searched = join(root, encodeProjectPath(name));
+  const report: ClaudeReport = {
     searched,
     status: "scanned",
     match: "encoded-path",
@@ -142,35 +117,59 @@ export async function findArtifacts(target: string): Promise<ArtifactsReport> {
     if (check.kind === "directory") found.push({ sessionId, path });
     else if (check.kind === "blocked") report.skipped.push({ path, reason: check.reason });
   }
-  report.candidates = await pool(found, 4, ({ sessionId, path }) =>
-    measureCandidate(sessionId, path),
-  );
+  report.candidates = await pool(found, 4, async ({ sessionId, path }) => ({
+    sessionId,
+    ...(await measure(path)),
+  }));
   return report;
 }
 
-function renderArtifacts(report: ArtifactsReport): string {
-  const lines = [`Claude Code session scratchpads matching ${report.worktree}`];
-  lines.push(`Searched ${report.searched}`);
-  if (report.status === "unreadable") {
-    lines.push(`Could not inspect ${report.reason}. Leftover files are unknown.`);
-    return lines.join("\n");
+export async function findArtifacts(target: string): Promise<ArtifactsReport> {
+  if (!isAbsolute(target)) throw new Error("wt artifacts expects an absolute worktree path");
+  const worktree = canonicalPath(resolve(target));
+  const managed = findManagedScratch(worktree);
+  const scratch: ArtifactsReport["managed"]["scratch"] = [];
+  for (const item of managed.scratch)
+    scratch.push({ ...item, jobs: await pool(item.jobs, 4, measure) });
+  return {
+    worktree,
+    managed: { ...managed, scratch },
+    claude: await findClaudeScratchpads(worktree),
+  };
+}
+
+/** An indented size row; sizes that could not be measured read "unknown". */
+export function measuredLine({ path, apparentKb, privateKb, reason }: MeasuredDirectory): string {
+  const sizes = [apparentKb, privateKb].map((kb) => (kb === null ? "unknown" : humanSize(kb)));
+  return `  ${[...sizes, reason ? `${path} (${reason})` : path].join("\t")}`;
+}
+
+const SIZE_HEADER = "  APPARENT\tPRIVATE\tPATH";
+
+function renderArtifacts({ worktree, managed, claude }: ArtifactsReport): string {
+  const lines = [`Temporary files for ${worktree}`, "", `Managed scratch in ${managed.searched}`];
+  if (managed.status === "unreadable")
+    lines.push(`  Could not inspect it: ${managed.reason}. Leftover files are unknown.`);
+  else if (managed.scratch.length === 0) lines.push("  None found.");
+  for (const item of managed.scratch) {
+    lines.push(`  ${item.path}: ${item.ownership}${item.reason ? ` (${item.reason})` : ""}`);
+    if (item.jobs.length > 0) lines.push(SIZE_HEADER, ...item.jobs.map(measuredLine));
+    for (const path of item.unexpected) lines.push(`  No record that wt created ${path}`);
   }
-  if (report.candidates.length === 0) lines.push("No session scratchpads found.");
-  else {
-    lines.push("", "APPARENT\tPRIVATE\tPATH");
-    for (const { apparentKb, privateKb, path, reason } of report.candidates) {
-      const sizes = [apparentKb, privateKb].map((kb) => (kb === null ? "unknown" : humanSize(kb)));
-      lines.push([...sizes, reason ? `${path} (${reason})` : path].join("\t"));
-    }
-  }
-  for (const { path, reason } of report.skipped) lines.push(`Skipped ${path} (${reason})`);
-  if (report.candidates.length > 0 || report.skipped.length > 0) {
+  if (managed.unidentified > 0)
+    lines.push(`  ${managed.unidentified} more with no usable owner record, for any worktree.`);
+
+  lines.push("", `Claude Code session scratchpads in ${claude.searched}`);
+  if (claude.status === "unreadable")
+    lines.push(`  Could not inspect ${claude.reason}. Leftover files are unknown.`);
+  else if (claude.candidates.length === 0) lines.push("  None found.");
+  else lines.push(SIZE_HEADER, ...claude.candidates.map(measuredLine));
+  for (const { path, reason } of claude.skipped) lines.push(`  Skipped ${path} (${reason})`);
+  if (claude.candidates.length > 0 || claude.skipped.length > 0)
     lines.push(
-      "",
-      "Matched by encoded path only. Different paths can share this directory, so a match",
-      "doesn't show who owns the files, whether they're in use, or that they're safe to delete.",
+      "  Matched by encoded path only. Different paths can share this directory, so a match",
+      "  doesn't show who owns the files, whether they're in use, or that they're safe to delete.",
     );
-  }
   return lines.join("\n");
 }
 

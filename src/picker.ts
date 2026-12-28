@@ -23,6 +23,7 @@ import {
 } from "./ls.ts";
 import { scanWorktrees, type SizeMode } from "./scan.ts";
 import { inspectSubmodules, removeWorktree } from "./rm.ts";
+import { keptScratch } from "./scratch.ts";
 import { runSafetyPipeline } from "./safety.ts";
 import { pad } from "./term.ts";
 import {
@@ -60,6 +61,7 @@ export async function removeLane(
   }
   const xcode = resolveXcodeSetting(false, xcodeSetting);
   const roots = worktreeRoots(path);
+  const scratch = keptScratch(path);
   const rm = await removeWorktree(path, repoRoot, submodules.paths);
   if (!rm.ok)
     return {
@@ -67,6 +69,7 @@ export async function removeLane(
       status: `failed: ${rm.reason.split("\n")[0] || "git worktree remove error"}`,
     };
   const retained = rm.retained ? ` · submodule Git data retained at ${rm.retained}` : "";
+  const scratchNote = scratch ? ` · kept managed scratch ${scratch}` : "";
   let xcodeNote = "";
   if (xcode !== false) {
     const result = await removeXcodeOutputs(await planXcodeOutputs(roots, xcode), roots, xcode);
@@ -75,7 +78,7 @@ export async function removeLane(
     if (result.skipped.length > 0)
       xcodeNote += ` · kept ${result.skipped.length} Xcode output(s) in use`;
   }
-  return { removed: true, status: `removed ${slug}${retained}${xcodeNote}` };
+  return { removed: true, status: `removed ${slug}${retained}${scratchNote}${xcodeNote}` };
 }
 
 export async function runPicker(opts: PickerOptions): Promise<void> {

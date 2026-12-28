@@ -38,7 +38,7 @@ afterEach(() => {
 function runArtifacts(args: string[], cwd = root) {
   const result = spawnSync([process.execPath, wtBin, "artifacts", ...args], {
     cwd,
-    env: { ...process.env, CLAUDE_CODE_TMPDIR: join(root, "tmp") },
+    env: { ...process.env, CLAUDE_CODE_TMPDIR: join(root, "tmp"), WT_TMPDIR: join(root, "tmp") },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -53,7 +53,9 @@ function preview(worktree: string) {
   const result = runArtifacts([worktree, "--json"]);
   expect(result.stderr).toBe("");
   expect(result.code).toBe(0);
-  return JSON.parse(result.stdout);
+  const report = JSON.parse(result.stdout);
+  expect(report.managed.scratch).toEqual([]);
+  return report.claude;
 }
 
 function addScratchpad(worktree: string, session: string, bytes = 0): string {
@@ -93,7 +95,6 @@ describe("wt artifacts", () => {
     const report = preview(worktree);
     expect(existsSync(worktree)).toBe(false);
     expect(report).toMatchObject({
-      worktree,
       searched: join(sessions, encodeProjectPath(worktree)),
       status: "scanned",
       match: "encoded-path",
@@ -165,7 +166,7 @@ describe("wt artifacts", () => {
   test("distinguishes missing directories from unreadable ones", () => {
     const worktree = join(root, "gone");
     expect(preview(worktree).status).toBe("missing");
-    expect(runArtifacts([worktree]).stdout).toContain("No session scratchpads found.");
+    expect(runArtifacts([worktree]).stdout).toContain("None found.");
 
     addScratchpad(worktree, FIRST);
     block(join(sessions, encodeProjectPath(worktree)));

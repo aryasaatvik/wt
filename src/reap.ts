@@ -20,6 +20,7 @@ import {
   type ScanOptions,
   type WorktreeStatus,
 } from "./scan.ts";
+import { keptScratch } from "./scratch.ts";
 import { bold, dim, gray, green, pool, red, runAsync, yellow } from "./term.ts";
 import { err, ExitError } from "./ui.ts";
 import { classifyWorktree, isRemovable, verdictLabel, type Verdict } from "./verdict.ts";
@@ -51,6 +52,8 @@ export interface ReapEntry {
   xcode?: XcodePlan;
   /** what removal did with them, after --apply */
   xcodeRemoval?: XcodeRemoval;
+  /** managed scratch this removal leaves behind; reap never deletes it */
+  scratch?: string | null;
 }
 
 export interface ReapOptions {
@@ -153,6 +156,7 @@ async function planRepo(
         disposition: "remove",
         reasons: [verdictText],
         safety,
+        scratch: keptScratch(record.path),
         ...(xcode === false
           ? {}
           : { xcode: await planXcodeOutputs(record.path, xcode, { checkActivity: true }) }),
@@ -284,6 +288,7 @@ export async function applyReap(
     }
     // Recorded paths may use either spelling; the realpath is gone after removal.
     const roots = worktreeRoots(record.path);
+    entry.scratch = keptScratch(record.path);
     const rm = await removeWorktree(record.path, repoRoot, submodules.paths);
     if (!rm.ok) {
       skipped.push({ entry, reason: rm.reason });
@@ -354,7 +359,10 @@ export function renderReapReport(
               removed: "would remove",
               kept: "would keep",
             });
-        for (const line of xcode ?? []) lines.push(`  ${" ".repeat(labelWidth)}  ${dim(line)}`);
+        const notes = [...(xcode ?? [])];
+        if (e.scratch)
+          notes.push(`${applied ? "kept" : "would keep"} managed scratch ${e.scratch}`);
+        for (const line of notes) lines.push(`  ${" ".repeat(labelWidth)}  ${dim(line)}`);
       }
     }
     lines.push("");
