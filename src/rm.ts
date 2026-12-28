@@ -17,7 +17,15 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { listWorktrees, resolvePrimaryRepo, type WorktreeInfo } from "./git.ts";
 import { envDriftResolution, runSafetyPipeline, type SafetyFlag } from "./safety.ts";
 import { humanSize } from "./ls.ts";
-import { bold, dim, run, runAsync } from "./term.ts";
+import { measure, measuredLine } from "./artifacts.ts";
+import {
+  keptScratch,
+  planScratchRemoval,
+  removeScratch,
+  type ScratchPlan,
+  type ScratchProbes,
+} from "./scratch.ts";
+import { bold, dim, pool, run, runAsync } from "./term.ts";
 import { detail, err, ExitError, info, log, warn } from "./ui.ts";
 import {
   outputLabel,
@@ -40,6 +48,10 @@ export interface RmOptions {
   dryRun?: boolean;
   /** false keeps Xcode build outputs; omitted reads `[remove] xcode` from config */
   xcode?: XcodeSetting;
+  /** also remove the worktree's verified managed scratch; refuses when it cannot be verified */
+  cleanScratch?: boolean;
+  /** how to check that scratch is idle; defaults to the real machine */
+  scratchProbes?: ScratchProbes;
 }
 
 /** Indented lines listing Xcode outputs with sizes, then kept ones with reasons. */
@@ -696,6 +708,22 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
     throw new ExitError(1);
   }
 
+  // Git also refuses a locked worktree, but only after its scratch would be gone.
+  if (opts.cleanScratch && wt.locked) {
+    err(`Not removing ${bold(target)}: the worktree is locked`);
+    throw new ExitError(1);
+  }
+  let scratch: ScratchPlan | null = null;
+  if (opts.cleanScratch) {
+    try {
+      scratch = await planScratchRemoval(wt.path, opts.scratchProbes);
+    } catch (error) {
+      err(`Not removing ${bold(target)}: its managed scratch can't be cleaned`);
+      detail(error instanceof Error ? error.message : String(error));
+      throw new ExitError(1);
+    }
+  }
+
   const xcode = resolveXcodeSetting(false, opts.xcode);
   // Recorded paths may use either spelling; the realpath is gone after removal.
   const roots = worktreeRoots(wt.path);
@@ -703,6 +731,13 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
   if (opts.dryRun) {
     info(`Would remove worktree ${bold(target)} ${dim(wt.path)}`);
     if (opts.deleteBranch && wt.branch) info(`Would delete branch ${bold(wt.branch)}`);
+    if (scratch) {
+      info(`Would remove managed scratch ${dim(scratch.directory.path)}`);
+      const jobs = await pool(scratch.jobs, 4, (job) => measure(job.path));
+      for (const job of jobs) console.log(`  ${measuredLine(job)}`);
+    } else if (opts.cleanScratch) log(dim("No managed scratch for this worktree"));
+    const kept = opts.cleanScratch ? null : keptScratch(wt.path);
+    if (kept) warn(`Would keep managed scratch ${kept} (remove it with --clean-scratch)`);
     if (xcode === false) {
       log(dim("Keeping Xcode build outputs (--keep-xcode or remove.xcode = false)"));
       return;
@@ -720,6 +755,19 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
     return;
   }
 
+  // Scratch goes first: without the worktree nothing can prove who owns it.
+  if (scratch) {
+    try {
+      removeScratch(scratch);
+    } catch (error) {
+      err("Failed to remove all managed scratch; the worktree was kept");
+      detail(error instanceof Error ? error.message : String(error));
+      throw new ExitError(1);
+    }
+    log(`Removed managed scratch ${dim(scratch.directory.path)}`);
+  }
+  // After a cleanup this is a job allocated in the meantime.
+  const kept = keptScratch(wt.path);
   info(`Removing worktree ${bold(target)}`);
   const removed = await removeWorktree(wt.path, repoRoot, submodules.paths);
   if (!removed.ok) {
@@ -728,6 +776,7 @@ export async function cmdRm(target: string, opts: RmOptions): Promise<void> {
     throw new ExitError(1);
   }
   log(`Removed ${dim(wt.path)}`);
+  if (kept) warn(`Kept managed scratch ${kept}`);
   if (removed.retained) log(`Retained submodule Git data at ${dim(removed.retained)}`);
 
   if (xcode !== false) {

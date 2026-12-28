@@ -12,6 +12,8 @@ _wt() {
     'ls:List all worktrees'
     'list:List all worktrees'
     'du:Show owned disk usage'
+    'scratch:Print a new temp directory for one job in a worktree'
+    'artifacts:Preview temporary files tied to a worktree path'
     'reap:Report reapable worktrees (dry run by default)'
   )
 
@@ -37,6 +39,7 @@ _wt() {
             '(-D --delete-branch)'{-D,--delete-branch}'[Also delete the branch]' \
             '--dry-run[Run the checks and list what would be removed]' \
             '--keep-xcode[Keep the lane'"'"'s Xcode build outputs]' \
+            '--clean-scratch[Also remove the lane'"'"'s verified managed scratch]' \
             '*:worktree:_wt_worktree_targets'
           return
           ;;
@@ -68,6 +71,16 @@ _wt() {
             '--json[Print machine-readable breakdown]' \
             '--fresh[Remeasure instead of using cache]' \
             '*:worktree:_wt_worktree_targets'
+          return
+          ;;
+        scratch)
+          _arguments '1:worktree path:_directories'
+          return
+          ;;
+        artifacts)
+          _arguments \
+            '--json[Print machine-readable preview]' \
+            '1:worktree path:_directories'
           return
           ;;
         reap)

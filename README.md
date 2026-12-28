@@ -61,6 +61,9 @@ wt ls --fresh             # remeasure sizes, ignoring the 24h cache
 wt ls --no-size           # skip size measurement entirely
 wt du                     # checkout/private/shared disk breakdown
 wt du feat/x --json       # one lane, machine-readable
+wt scratch "$PWD"         # new private temp directory for one job
+wt artifacts "$PWD"       # preview temporary files tied to a worktree path
+wt rm x/my-feature --clean-scratch   # also remove its verified scratch
 wt reap                   # dry-run report of safely-removable worktrees
 wt reap --apply           # remove them (branches are kept)
 wt reap --all --older-than 14
@@ -178,6 +181,50 @@ Removal never follows a symlink: a symlinked container, workspace, or build fold
 [remove]
 xcode = false
 ```
+
+### Scratch directories
+
+`wt scratch` gives a job in a linked worktree a private directory for disposable work such as source copies, dependency installs and validation builds. It prints one path. Run it once per independent job and reuse the printed path. Keep notes and evidence in `.scratchpad`.
+
+```bash
+dir=$(wt scratch "$HOME/Developer/myrepo-worktrees/x-my-feature")
+wt artifacts "$HOME/Developer/myrepo-worktrees/x-my-feature" --json   # review what's there
+wt rm x/my-feature --clean-scratch --dry-run
+wt rm x/my-feature --clean-scratch
+```
+
+Directories live at `/tmp/wt-<uid>/<id>/<job>`. Every job in a worktree shares its `<id>`, which depends on a random value in the worktree's private Git directory. wt also records each job there. A new worktree at the same path gets a different `<id>`, and so does a moved worktree. Set `WT_TMPDIR` to an absolute path to use another location, with the same value for all three commands.
+
+`wt rm --clean-scratch` removes the worktree's scratch and then the worktree. It refuses, before removing anything, unless all of these hold:
+
+- the directory's `owner.json` is present and matches this worktree
+- wt has a record of creating every folder inside, and nothing else is there
+- every directory is a real directory you own, not a symlink, and other users can't write to the parents
+- `lsof` lists open files without errors and none are inside, and no volume is mounted there
+
+`lsof` can't show files opened by other users' processes, and an idle job has none open. Check that no session still needs the files before you use the flag. If a job is allocated while cleanup runs, wt keeps that job and the worktree so you can retry.
+
+**Clean scratch as part of the removal, not afterwards.** Once the worktree is gone, nothing can prove who owns its scratch. Plain `wt rm`, `wt reap` and the picker never delete scratch. They report what they kept.
+
+### Temporary file preview
+
+`wt artifacts` lists temporary files for one absolute path, which may be a worktree that no longer exists. It only reads, and exits with status 0 even when it finds nothing or can't read a directory. JSON output has two sections:
+
+| Field                          | Meaning                                                                                                                       |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `managed.scratch[]`            | Scratch recorded for this path, with `ownership` set to `verified` or `unverified` (with a `reason`)                          |
+| `managed.scratch[].jobs`       | Directories wt recorded creating. When unverified, directories that are only named like jobs                                  |
+| `managed.scratch[].unexpected` | Entries with no record that wt created them. They block `--clean-scratch`                                                     |
+| `managed.unidentified`         | Number of scratch directories with no usable owner record. They could belong to any worktree                                  |
+| `claude.candidates`            | Claude Code session scratchpads whose directory name matches the path. `ownership` is always `unverified`                     |
+| `claude.skipped`               | Matching entries left uninspected because they are symlinks, belong to another user or can't be read                          |
+| `status` in each section       | `scanned`, `missing` or `unreadable` (with a `reason`)                                                                        |
+| `apparentKb`                   | Allocated size, including blocks shared with APFS clones. `null` with a `reason` when unknown                                 |
+| `privateKb`                    | Bytes exclusive to each file on APFS, a low estimate of what deletion would free. `null` when unknown or on other filesystems |
+
+Claude Code keeps session scratchpads in `/tmp/claude-<uid>/<encoded worktree path>/<session UUID>/scratchpad`, and wt never deletes them. **A match doesn't prove that the worktree owns the files, that no session is using them, or that they're safe to delete.** Claude Code replaces every character other than an ASCII letter or digit with `-`, so `/work/app-one` and `/work/app/one` share a directory.
+
+The preview misses sessions started in a subdirectory of the worktree, under a custom `CLAUDE_CODE_PROJECT_DIR_NAME`, or with a different temp directory. Set `CLAUDE_CODE_TMPDIR` to the value the sessions used if they had one. Claude Desktop's short `s/<number>` directories don't name a worktree, so they aren't listed. The layout belongs to Claude Code and can change between versions.
 
 ### Worktree layout
 

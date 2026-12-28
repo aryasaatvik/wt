@@ -30,6 +30,8 @@ Worktree task?
 ├─ Convert local Scratchpad → wt scratchpad x/my-feature --json  (regenerate or resolve, then --apply)
 ├─ Fleet-wide inventory   → wt ls --all --json
 ├─ Explain disk ownership → wt du --json
+├─ Disposable build space → wt scratch <absolute-worktree-path>
+├─ Leftover temp files    → wt artifacts <absolute-worktree-path> --json  (read-only)
 └─ Clean up landed lanes  → wt reap   (dry run; --apply to remove)
 ```
 
@@ -162,6 +164,21 @@ wt du feat/x --json
 `wt ls` is always inline and safe for agents. The interactive picker (j/k move, x remove via the safety pipeline, o editor, enter print path, v verdicts, r rescan, q quit) is reserved for **bare `wt`** on a TTY — an agent must never invoke it, since it takes over the terminal and waits for keys. Bare `wt` without a TTY prints help.
 
 PR state comes from `gh` and degrades to `?`/`"unknown"` when gh is missing or offline. SIZE is lane-owned space (checkout plus private Git metadata), not the primary's whole `.git` directory. `wt du` shows checkout/private/owned/shared fields. Sizes come from a versioned 24h per-worktree cache (`~` prefix = cached; `sizeCached` in `--json`), so `--all` is fast after the first sweep.
+
+### Scratch directories
+
+```bash
+wt scratch /path/to/repo-worktrees/x-my-feature           # prints one new private directory
+wt artifacts /path/to/repo-worktrees/x-my-feature --json  # read-only, works after the worktree is gone
+wt rm x/my-feature --clean-scratch --dry-run
+wt rm x/my-feature --clean-scratch
+```
+
+Run `wt scratch` once per independent job that needs disposable copies, installs or builds, and reuse the printed path. Keep evidence in `.scratchpad`. Older versions treat unknown commands as branch names, so check that `wt --help` lists `wt scratch` first.
+
+`wt artifacts` reports `managed.scratch` as `verified` or `unverified`, and Claude Code session scratchpads under `claude`, which are always `unverified`. An unverified match never proves ownership, inactivity or safe deletion. Get approval before deleting one.
+
+`--clean-scratch` removes only verified scratch, before the worktree. It refuses and removes nothing if the owner record is missing or different, if there's an entry wt has no record of creating, or if the files are open or can't be checked. Review the preview for unique evidence and active sessions first, because an idle job has no open files. Clean scratch as part of the removal: afterwards it can't be verified. Plain `wt rm` and `wt reap` keep scratch and report it.
 
 ### Reap
 
