@@ -111,6 +111,12 @@ its XcodeBuildMCP/MobileBuildMCP workspace and Xcode DerivedData folders whose `
 running `xcodebuild`/`XCBBuildService`/`swift-frontend` that references the lane is kept and reported.
 Pass `--keep-xcode`, or set `[remove] xcode = false` in `~/.config/wt/config.toml`, to keep them.
 
+After a successful `wt rm` or `wt reap --apply`, wt also removes the Blood 0.0.23 compiler output (`f36`)
+that the lane and its nested workspaces provably owned. Caches that are busy, replaced, shared or in another
+format are kept and reported with a reason. Origins, locks outside `f36`, packages, shared objects and other checkouts'
+caches always stay. Remove lanes through `wt` for this: once a lane is gone, nothing can verify its caches.
+Never delete a kept cache by hand on the strength of its path. The picker keeps caches and reports them.
+
 Every removal runs the same fail-closed safety pipeline. It refuses dirty or status-unreadable
 worktrees and local env files that drifted from the primary (reporting key names, never values).
 Committed env is covered by Git history and dirty checks. A shared `.scratchpad` link must resolve
@@ -176,7 +182,7 @@ wt rm x/my-feature --clean-scratch
 
 Run `wt scratch` once per independent job that needs disposable copies, installs or builds, and reuse the printed path. Keep evidence in `.scratchpad`. Older versions treat unknown commands as branch names, so check that `wt --help` lists `wt scratch` first.
 
-`wt artifacts` reports `managed.scratch` as `verified` or `unverified`, and Claude Code session scratchpads under `claude`, which are always `unverified`. An unverified match never proves ownership, inactivity or safe deletion. Get approval before deleting one.
+`wt artifacts` reports `managed.scratch` as `verified` or `unverified`, and Claude Code session scratchpads under `claude`, which are always `unverified`. `blood.caches` lists Blood compiler caches with the same two values. An unverified match never proves ownership, inactivity or safe deletion. Get approval before deleting one.
 
 `--clean-scratch` removes only verified scratch, before the worktree. It refuses and removes nothing if the owner record is missing or different, if there's an entry wt has no record of creating, or if the files are open or can't be checked. Review the preview for unique evidence and active sessions first, because an idle job has no open files. Clean scratch as part of the removal: afterwards it can't be verified. Plain `wt rm` and `wt reap` keep scratch and report it.
 

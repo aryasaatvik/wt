@@ -49,6 +49,8 @@ export interface XcodeRemoval {
 export interface OpenFile {
   pid: number;
   path: string;
+  /** set on the process's working directory */
+  cwd?: true;
 }
 
 export interface BuildProcess {
@@ -116,7 +118,7 @@ export function worktreeRoots(worktree: string): string[] {
   return [...new Set(roots)];
 }
 
-function under(path: string, roots: readonly string[]): boolean {
+export function under(path: string, roots: readonly string[]): boolean {
   return roots.some((root) => {
     const rel = relative(root, path);
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
@@ -265,17 +267,25 @@ async function sizeKb(path: string): Promise<number | null> {
   return result.ok && Number.isFinite(value) ? value : null;
 }
 
+/** False when lsof and mount would escape the path, so a match could be missed. */
+export function isListablePath(path: string): boolean {
+  return /^[\x20-\x5b\x5d-\x7e]+$/.test(path);
+}
+
 /** Machine-wide open files and working directories; null when lsof cannot list them all. */
 export async function listOpenFiles(): Promise<OpenFile[] | null> {
-  const lsof = await runAsync(["lsof", "-n", "-P", "-w", "-F", "pn"]);
+  const lsof = await runAsync(["lsof", "-n", "-P", "-w", "-F", "pfn"]);
   // A nonzero lsof exit means the listing may be partial: processes it could
   // not read are missing, so a partial read cannot prove an output idle.
   if (!lsof.ok || !lsof.stdout.trim()) return null;
   const openFiles: OpenFile[] = [];
   let pid = 0;
+  let cwd = false;
   for (const line of lsof.stdout.split("\n")) {
     if (line.startsWith("p")) pid = Number(line.slice(1));
-    else if (line.startsWith("n/")) openFiles.push({ pid, path: line.slice(1) });
+    else if (line.startsWith("f")) cwd = line === "fcwd";
+    else if (line.startsWith("n/"))
+      openFiles.push({ pid, path: line.slice(1), ...(cwd ? { cwd } : {}) });
   }
   return openFiles;
 }
@@ -324,8 +334,8 @@ export function busyReason(path: string, roots: string[], activity: Activity): s
 }
 
 /** Share one activity probe across many plans (reap previews). */
-export function memoizeActivity(probe: () => Promise<Activity>): () => Promise<Activity> {
-  let cached: Promise<Activity> | null = null;
+export function memoizeActivity<T>(probe: () => Promise<T>): () => Promise<T> {
+  let cached: Promise<T> | null = null;
   return () => (cached ??= probe());
 }
 
@@ -440,7 +450,7 @@ export async function removeXcodeOutputs(
   return { removed, skipped };
 }
 
-export function totalKb(outputs: XcodeOutput[]): number {
+export function totalKb(outputs: { kb: number | null }[]): number {
   return outputs.reduce((sum, output) => sum + (output.kb ?? 0), 0);
 }
 

@@ -36,3 +36,11 @@ export function checkDirectory(path: string): DirectoryCheck {
     return code === "ENOENT" ? { kind: "missing" } : { kind: "blocked", reason: code };
   }
 }
+
+/** Like checkDirectory, but also refuses directories other users can change. */
+export function checkPrivate(path: string): DirectoryCheck {
+  const check = checkDirectory(path);
+  if (check.kind === "directory" && (lstatSync(path).mode & 0o022) !== 0)
+    return { kind: "blocked", reason: "writable by other users" };
+  return check;
+}

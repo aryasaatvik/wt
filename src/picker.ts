@@ -9,6 +9,7 @@
 
 import type { CliRenderer, TextRenderable as TextRenderableT } from "@opentui/core";
 import { basename } from "node:path";
+import { planBloodCaches } from "./blood.ts";
 import { resolvePrimaryRepo } from "./git.ts";
 import {
   aheadBehindLabel,
@@ -62,6 +63,7 @@ export async function removeLane(
   const xcode = resolveXcodeSetting(false, xcodeSetting);
   const roots = worktreeRoots(path);
   const scratch = keptScratch(path);
+  const blood = planBloodCaches(path);
   const rm = await removeWorktree(path, repoRoot, submodules.paths);
   if (!rm.ok)
     return {
@@ -70,6 +72,8 @@ export async function removeLane(
     };
   const retained = rm.retained ? ` · submodule Git data retained at ${rm.retained}` : "";
   const scratchNote = scratch ? ` · kept managed scratch ${scratch}` : "";
+  const caches = blood.owned.length + blood.kept.length;
+  const bloodNote = caches > 0 ? ` · kept ${caches} Blood compiler cache(s)` : "";
   let xcodeNote = "";
   if (xcode !== false) {
     const result = await removeXcodeOutputs(await planXcodeOutputs(roots, xcode), roots, xcode);
@@ -78,7 +82,10 @@ export async function removeLane(
     if (result.skipped.length > 0)
       xcodeNote += ` · kept ${result.skipped.length} Xcode output(s) in use`;
   }
-  return { removed: true, status: `removed ${slug}${retained}${scratchNote}${xcodeNote}` };
+  return {
+    removed: true,
+    status: `removed ${slug}${retained}${scratchNote}${bloodNote}${xcodeNote}`,
+  };
 }
 
 export async function runPicker(opts: PickerOptions): Promise<void> {

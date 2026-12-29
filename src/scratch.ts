@@ -25,9 +25,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { canonicalPath, checkDirectory, errorCode, type DirectoryCheck } from "./private-dir.ts";
+import { canonicalPath, checkDirectory, checkPrivate, errorCode } from "./private-dir.ts";
 import { run, runAsync } from "./term.ts";
-import { listOpenFiles, type OpenFile } from "./xcode.ts";
+import { isListablePath, listOpenFiles, type OpenFile } from "./xcode.ts";
 
 const SEED_FILE = "wt-scratch";
 const JOBS_DIRECTORY = "wt-scratch-jobs";
@@ -77,14 +77,6 @@ export function scratchRoot(): string {
   const base = process.env.WT_TMPDIR || "/tmp";
   if (!isAbsolute(base)) throw new Error("WT_TMPDIR must be an absolute path");
   return join(canonicalPath(base), `wt-${process.getuid?.() ?? 0}`);
-}
-
-/** Like checkDirectory, but also refuses directories other users can change. */
-function checkPrivate(path: string): DirectoryCheck {
-  const check = checkDirectory(path);
-  if (check.kind === "directory" && (lstatSync(path).mode & 0o022) !== 0)
-    return { kind: "blocked", reason: "writable by other users" };
-  return check;
 }
 
 /** The linked worktree at exactly this path, confirmed by its Git registration. */
@@ -356,7 +348,7 @@ export function keptScratch(worktree: string): string | null {
   }
 }
 
-async function listMounts(): Promise<string | null> {
+export async function listMounts(): Promise<string | null> {
   const result = await runAsync(["mount"]);
   return result.ok && result.stdout.trim() ? result.stdout : null;
 }
@@ -386,8 +378,7 @@ export async function planScratchRemoval(
   if (unexpected.length > 0)
     throw new Error(`${unexpected[0]}: no record that wt scratch created this`);
 
-  // lsof and mount escape other characters, so a match could be missed.
-  if (!/^[\x20-\x5b\x5d-\x7e]+$/.test(path))
+  if (!isListablePath(path))
     throw new Error(`${path}: cannot check for use under a non-ASCII path`);
   const [openFiles, mounts] = await Promise.all([
     (probes.openFiles ?? listOpenFiles)(),

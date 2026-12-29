@@ -1,12 +1,14 @@
 // Exercise the distributable without Bun, installed wt, or source on its PATH.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "bun";
 import pkg from "../package.json" with { type: "json" };
 import { readProvenance } from "../src/create.ts";
+import { listOpenFiles } from "../src/xcode.ts";
+import { addCache } from "../test/blood-fixture.ts";
 import { clonefile, targetAttributes } from "../test/clone-fixture.ts";
 import { makeRepo } from "../test/harness.ts";
 
@@ -21,9 +23,20 @@ try {
     assert(path, `${name} is required for the offline fixture`);
     symlinkSync(path, join(tools, name));
   }
+  // With these on PATH wt can also check that a Blood cache is idle.
+  const probes = join(temp, "probes");
+  mkdirSync(probes);
+  for (const name of ["lsof", "ps", "mount"]) {
+    const path = Bun.which(name);
+    if (path) symlinkSync(path, join(probes, name));
+  }
+  const canProbe = (await listOpenFiles()) !== null;
+  const bloodRoot = join(repo.root, "blood");
   const env = {
     ...process.env,
     PATH: tools,
+    BLOOD_CACHE_DIR: bloodRoot,
+    WT_TMPDIR: temp,
     XDG_CONFIG_HOME: join(temp, "config"),
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
@@ -64,7 +77,24 @@ try {
     } else if (clonefile) {
       assert.deepEqual(marker.checkout, { mode: "clone", cloned: 1, rewritten: 0 });
     }
-    repo.git("worktree", "remove", lane);
+
+    const cache = addCache(bloodRoot, lane);
+    const primaryCache = addCache(bloodRoot, repo.dir);
+    const remove = (PATH: string, ...flags: string[]) => {
+      const result = spawnSync([binary, "rm", branch, "--keep-xcode", ...flags], {
+        cwd: repo.dir,
+        env: { ...env, PATH },
+      });
+      assert.equal(result.exitCode, 0, result.stderr.toString());
+      return result.stdout.toString() + result.stderr.toString();
+    };
+    assert.match(remove(tools, "--dry-run"), /cannot list open files/);
+    assert(existsSync(lane) && existsSync(cache.payload));
+    const removed = remove(`${tools}:${probes}`);
+    assert(!existsSync(lane));
+    assert.match(removed, canProbe ? /Removed Blood compiler caches/ : /cannot list open files/);
+    assert.equal(existsSync(cache.payload), !canProbe);
+    for (const path of [cache.origin, cache.lock, primaryCache.payload]) assert(existsSync(path));
   };
   smoke(resolve(import.meta.dir, "../dist/wt"), "smoke-local");
   const sums = readFileSync(join(releaseRoot, "SHA256SUMS"), "utf8").trim().split("\n");

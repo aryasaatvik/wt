@@ -13,6 +13,8 @@ writeFileSync(join(config, "wt", "config.toml"), "[remove]\nxcode = false\n");
 // Managed scratch must never land in the real /tmp.
 process.env.WT_TMPDIR = join(config, "tmp");
 mkdirSync(process.env.WT_TMPDIR);
+// Nor may a removal test ever find the real Blood compiler caches.
+process.env.BLOOD_CACHE_DIR = join(config, "blood");
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_SYSTEM = "/dev/null";
 afterAll(() => rmSync(config, { recursive: true, force: true }));

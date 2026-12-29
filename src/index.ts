@@ -41,6 +41,7 @@ ${bold("Commands:")}
                        Refuses dirty worktrees; wt never uses --force
                        On macOS also removes the lane's Xcode build outputs
                        (XcodeBuildMCP workspaces, Xcode DerivedData)
+                       Also removes Blood compiler caches proven to be the lane's
   wt ls|list [flags]    Status table: branch, dirty, ahead/behind, PR, size, age
                        Sizes come from a 24h per-worktree cache (~ marks
                        a cached value); du only runs on cache misses
@@ -56,9 +57,9 @@ ${bold("Commands:")}
                        Print a new private temp directory for one job's disposable
                        builds and installs. Reuse the printed path for that job
   wt artifacts <absolute-worktree-path> [--json]
-                       Preview the worktree's managed scratch and any matching
-                       Claude Code session scratchpads, even after the worktree is
-                       gone. Read-only; unverified matches may not be yours to delete
+                       Preview the worktree's managed scratch, Blood compiler
+                       caches and any matching Claude Code session scratchpads,
+                       even after the worktree is gone. Read-only; unverified matches may not be yours to delete
   wt reap [flags]       Report reapable worktrees (dry run by default)
                        Auto-removable: REACHABLE, REACHABLE_BRANCH, EMPTY,
                        CONTENT_LANDED; open/unknown PR state always vetoes
