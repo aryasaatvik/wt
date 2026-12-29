@@ -354,21 +354,22 @@ MIT
 
 ## Development and release checks
 
-Use the exact Bun version in `packageManager` in `package.json`. CI reads that pin.
+Use the exact Bun version in `packageManager` in `package.json`. CI reads that pin and runs `release:check` on Linux and macOS for pull requests and pushes to main.
+Use `bun run verify` for local development. Bare `bun check` only checks types on Bun versions that support it.
 
 ```sh
 bun install --frozen-lockfile --os '*' --cpu '*'
-bun run check
+bun run verify
 bun run build
 bun run release:check
 ```
 
-- `check`: Oxfmt, Oxlint (no warnings), TypeScript 7 (source, tests, scripts and root configs), and normal offline Bun tests.
+- `verify`: Oxfmt, Oxlint (no warnings), TypeScript 7 (source, tests, scripts and root configs), and normal offline Bun tests.
 - `format` writes formatting; `format:check`, `lint`, `typecheck` and `test` run individual gates.
 - `build`: compile the host distributable to `dist/wt`. No installed binary is replaced.
 - `build:release-artifacts`: compile the existing Darwin ARM64, Linux x64 baseline and Linux ARM64 targets, package completions and instructions, and write SHA256SUMS. It first runs the frozen all-platform install, which supplies native dependencies for cross-compilation.
 - `test:artifact`: validate checksums and archive contents, then exercise the host binary and matching extracted archive with `--help` and an offline Git fixture, with no Bun or installed wt on PATH. Cross-compiled targets are inspected as archives; only matching host targets are executed.
-- `release:check`: run `check`, the host build, all release builds and `test:artifact`; no tag, release, upload or publication.
-- `release:publish` (also `release`): the existing manual GitHub binary publication driver. It requires clean, freshly fetched `origin/main`, installs frozen all-platform dependencies, and must pass `release:check` before creating/pushing a tag or creating/uploading a GitHub release. Validation failure stops publication. CI only validates; merging does not publish.
+- `release:check`: run `verify`, the host build, all release builds and `test:artifact`; no tag, release, upload or publication.
+- `release:publish`: the existing manual GitHub binary publication driver. It requires clean, freshly fetched `origin/main`, installs frozen all-platform dependencies, and must pass `release:check` before creating/pushing a tag or creating/uploading a GitHub release. Validation failure stops publication. CI only validates; merging does not publish.
 
 `release:version` is not applicable: there is no automated version/changelog operation. The release driver uses the version already committed in `package.json`. npm packing and publishing are not applicable to this private binary tool.
